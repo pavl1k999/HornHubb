@@ -1,4 +1,4 @@
-"""Экспорт носорога из Blender для сайта: rhino.blend → rhino_raw.glb (дальше — сжатие, см. README.md).
+"""Экспорт носорога из Blender для снежного шара на сайте: rhino.blend → rhino_raw.glb (дальше — сжатие, см. README.md).
 Запуск: python export.py rhino.blend rhino_raw.glb  (нужен модуль Blender: pip install bpy==5.2.3)"""
 import bpy, sys
 src, out = sys.argv[-2], sys.argv[-1]
@@ -39,9 +39,10 @@ next(n for n in eye.node_tree.nodes if n.bl_idname == 'ShaderNodeBsdfPrincipled'
 for n in ('GEO-rhino-eye.L', 'GEO-rhino-eye.R'):
     bpy.data.objects[n].data.materials[0] = eye
 
-# 2) Сглаживание полегче: 2 → 1
+# 2) Сглаживание полегче: 2 → 1. Прострочка на кроссовках в шаре не видна — не выгружаем
 rh = bpy.data.collections['RHINO']
-objs = [o for o in rh.all_objects if o.type == 'MESH' and not o.hide_render and o.visible_get()]
+objs = [o for o in rh.all_objects if o.type == 'MESH' and not o.hide_render and o.visible_get()
+        and not o.name.startswith('GEO-shoe-stitch')]
 for o in objs:
     for mod in o.modifiers:
         if mod.type == 'SUBSURF':
