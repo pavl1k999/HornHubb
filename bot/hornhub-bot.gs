@@ -16,6 +16,14 @@ const BAN_STATUS = 'заблокирован';
 // Языки приложения Telegram, для которых магазин открыт (как ALLOWED_LANGS в js/app.js).
 // Остальным рассылки не уходят. Пустой список [] — всем.
 const ALLOWED_LANGS = ['uk', 'ru', 'en'];
+// Адрес магазина. Кнопка в рассылке открывает его внутри Telegram (в браузере магазин не откроется — так задумано).
+const SHOP_URL = 'https://pavl1k999.github.io/HornHubb/';
+// Готовое сообщение «магазин открыт» — каждому на языке его Telegram (украинский, английский, остальным — русский)
+const SHOP_OPEN_MSG = {
+  ru: { text: '✅ Технические работы окончились — магазин открыт!\n\nМагазин открывается только в Telegram: нажмите кнопку ниже.', button: '🛍 Открыть магазин' },
+  uk: { text: '✅ Технічні роботи закінчилися — магазин відкритий!\n\nМагазин відкривається тільки в Telegram: натисніть кнопку нижче.', button: '🛍 Відкрити магазин' },
+  en: { text: '✅ Maintenance is over — the shop is open!\n\nThe shop opens only in Telegram: tap the button below.', button: '🛍 Open the shop' },
+};
 const TIME_BUDGET_MS = 5 * 60 * 1000; // Apps Script даёт 6 минут на запуск — останавливаемся заранее
 const DELETE_DEPTH = 100;             // сколько последних сообщений в каждом чате пытаться удалить
 
@@ -24,6 +32,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('HORN HUB')
     .addItem('🧹 Удалить спам у всех (последние 48 часов)', 'cleanupSpam')
     .addItem('📣 Разослать сообщение всем', 'broadcast')
+    .addItem('✅ Сообщить всем: магазин открыт', 'announceShopOpen')
     .addSeparator()
     .addItem('🛡 Включить сторожа бота (раз в час)', 'installGuard')
     .addItem('ℹ️ Проверить бота', 'checkBot')
@@ -170,10 +179,10 @@ function subscribers_() {
     .filter(function (s) { return /^\d+$/.test(s.id) && s.status !== 'заблокировал бота'; });
 }
 
-// Кому идёт задача: рассылка — без заблокированных и без закрытых языков, удаление спама — всем
+// Кому идёт задача: рассылки — без заблокированных и без закрытых языков, удаление спама — всем
 function audience_(type) {
   const all = subscribers_();
-  if (type !== 'broadcast') return all;
+  if (String(type).indexOf('broadcast') !== 0) return all;
   return all.filter(function (s) { return !isBanned_(s.status) && !langBlocked_(s.lang); });
 }
 
@@ -265,6 +274,45 @@ function broadcast() {
   if (ui.alert('Отправить сообщение ' + n + ' подписчикам?', text, ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
   runForAll_({ type: 'broadcast', text: text }, function (s, job) {
     return tg_('sendMessage', { chat_id: s.id, text: job.text });
+  });
+}
+
+/* ── ✅ Сообщить всем: магазин открыт ─────────────────────── */
+function msgLang_(lang) {
+  lang = String(lang || '').toLowerCase();
+  if (lang.indexOf('uk') === 0) return 'uk';
+  if (lang.indexOf('en') === 0) return 'en';
+  return 'ru';
+}
+
+function announceShopOpen() {
+  const ui = SpreadsheetApp.getUi();
+  const props = PropertiesService.getScriptProperties();
+  const subs = audience_('broadcast-open');
+  const count = { ru: 0, uk: 0, en: 0 };
+  subs.forEach(function (s) { count[msgLang_(s.lang)]++; });
+  const preview = ['ru', 'uk', 'en'].map(function (l) {
+    return l.toUpperCase() + ' — ' + count[l] + ' чел.:\n' + SHOP_OPEN_MSG[l].text + '\n[ ' + SHOP_OPEN_MSG[l].button + ' ]';
+  }).join('\n\n');
+  if (ui.alert('Сообщить ' + subs.length + ' подписчикам, что магазин открыт?', preview, ui.ButtonSet.OK_CANCEL) !== ui.Button.OK) return;
+
+  // защита от повторного нажатия: то же сообщение второй раз за сутки — только после подтверждения
+  const saved = JSON.parse(props.getProperty('job') || 'null');
+  const resuming = saved && saved.type === 'broadcast-open';
+  const last = Number(props.getProperty('shopOpenSentAt')) || 0;
+  if (!resuming && Date.now() - last < 24 * 3600 * 1000) {
+    const when = Utilities.formatDate(new Date(last), Session.getScriptTimeZone(), 'dd.MM HH:mm');
+    if (ui.alert('Это сообщение уже отправляли ' + when + '. Отправить ещё раз всем?', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  }
+  if (!resuming) props.setProperty('shopOpenSentAt', String(Date.now()));
+
+  runForAll_({ type: 'broadcast-open' }, function (s) {
+    const m = SHOP_OPEN_MSG[msgLang_(s.lang)];
+    const r = tg_('sendMessage', { chat_id: s.id, text: m.text,
+      reply_markup: { inline_keyboard: [[{ text: m.button, web_app: { url: SHOP_URL } }]] } });
+    // если Telegram не принял кнопку — отправляем без неё (ссылку на сайт не даём: он открывается только в Telegram)
+    if (!r.ok && /button|web_app/i.test(String(r.description))) return tg_('sendMessage', { chat_id: s.id, text: m.text });
+    return r;
   });
 }
 
