@@ -92,7 +92,7 @@ const CATALOG = [
   // ── Жидкости ──────────────────────────────
   {
     brand: 'elf', title: 'Elf Liq', category: 'liquid', folder: 'elf',
-    firstId: 1, price: 50, sale: { 'Bemowo': 40, 'Ożarów': 50 },
+    firstId: 1, price: 50,
     flavors: [
       'Blackcurrant Aniseed',
       'Pineapple Colada',
@@ -109,7 +109,7 @@ const CATALOG = [
   },
   {
     brand: 'vozol', title: 'Vozol', category: 'liquid', folder: 'vazool',
-    firstId: 200, price: 50, sale: { 'Bemowo': 40, 'Ożarów': 50 },
+    firstId: 200, price: 50,
     flavors: [
       'Dragon Fruit Banana Cherry',
       'Purple Candy',
@@ -129,7 +129,7 @@ const CATALOG = [
   },
   {
     brand: 'chaser', title: 'Chaser LUX', category: 'liquid', folder: 'chaser',
-    firstId: 100, price: 60, sale: { 'Bemowo': 40, 'Ożarów': 50 },
+    firstId: 100, price: 60, sale: 50,
     flavors: [
       'Grape Mint',
       'Berry Lemonade',
