@@ -17,6 +17,8 @@
    • Порядок вкусов не меняйте: от него зависят id товаров,
      а по id у покупателей хранятся корзина и избранное.
    • Закончился вкус — добавьте его название в soldOut.
+   • Закончился весь бренд — допишите ему hidden: true, он пропадёт
+     с сайта. Вернуть — удалить эту строку.
    ========================================================== */
 
 const ADMIN_NICK = 'gystds';
@@ -92,7 +94,7 @@ const CATALOG = [
   // ── Жидкости ──────────────────────────────
   {
     brand: 'elf', title: 'Elf Liq', category: 'liquid', folder: 'elf',
-    firstId: 1, price: 50,
+    firstId: 1, price: 60, sale: 50,
     flavors: [
       'Blackcurrant Aniseed',
       'Pineapple Colada',
@@ -109,7 +111,8 @@ const CATALOG = [
   },
   {
     brand: 'vozol', title: 'Vozol', category: 'liquid', folder: 'vazool',
-    firstId: 200, price: 50,
+    hidden: true, // нет в наличии — скрыт с сайта. Вернуть — удалить эту строку
+    firstId: 200, price: 60, sale: 50,
     flavors: [
       'Dragon Fruit Banana Cherry',
       'Purple Candy',
@@ -372,7 +375,7 @@ const fileName = (name) => name.replace(/[^a-zA-Z0-9]/g, '_') + '.png';
 
 // Товары встроенного каталога (CATALOG) — запасной вариант, если таблица не подключена или недоступна
 function builtinRows() {
-  return CATALOG.flatMap((b) => b.flavors.map((f, i) => {
+  return CATALOG.filter((b) => !b.hidden).flatMap((b) => b.flavors.map((f, i) => {
     const flavor = typeof f === 'string' ? f : f.name;
     return {
       id: b.firstId + i,

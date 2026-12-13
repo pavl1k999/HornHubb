@@ -1,23 +1,23 @@
 id,Бренд,Вкус,Категория,Цена,Цена со скидкой,Цена Bemowo,Цена Ożarów,В наличии,Показывать,Фото
-1,Elf Liq,Blackcurrant Aniseed,Жидкости,50,,,,TRUE,TRUE,elf/Blackcurrant_Aniseed.png
-2,Elf Liq,Pineapple Colada,Жидкости,50,,,,TRUE,TRUE,elf/Pineapple_Colada.png
-3,Elf Liq,Strawberry Snoow,Жидкости,50,,,,TRUE,TRUE,elf/Strawberry_Snoow.png
-4,Elf Liq,Blue Razz Lemonade,Жидкости,50,,,,TRUE,TRUE,elf/Blue_Razz_Lemonade.png
-5,Elf Liq,Green Grape Rose,Жидкости,50,,,,TRUE,TRUE,elf/Green_Grape_Rose.png
-6,Elf Liq,Sour Watermelon Gummy,Жидкости,50,,,,TRUE,TRUE,elf/Sour_Watermelon_Gummy.png
-7,Elf Liq,Strawberry Banana,Жидкости,50,,,,TRUE,TRUE,elf/Strawberry_Banana.png
-8,Elf Liq,Blueberry Raspberry Pomegranate,Жидкости,50,,,,TRUE,TRUE,elf/Blueberry_Raspberry_Pomegranate.png
-9,Elf Liq,P&B Cloud,Жидкости,50,,,,TRUE,TRUE,elf/P_B_Cloud.png
-10,Elf Liq,Spearmint,Жидкости,50,,,,TRUE,TRUE,elf/Spearmint.png
-200,Vozol,Dragon Fruit Banana Cherry,Жидкости,50,,,,FALSE,TRUE,vazool/Dragon_Fruit_Banana_Cherry.png
-201,Vozol,Purple Candy,Жидкости,50,,,,TRUE,TRUE,vazool/Purple_Candy.png
-202,Vozol,Pineapple Passion Fruit Lime,Жидкости,50,,,,TRUE,TRUE,vazool/Pineapple_Passion_Fruit_Lime.png
-203,Vozol,Strawberry Kiwi,Жидкости,50,,,,TRUE,TRUE,vazool/Strawberry_Kiwi.png
-204,Vozol,Love 777,Жидкости,50,,,,FALSE,TRUE,vazool/Love_777.png
-205,Vozol,Grape Ice,Жидкости,50,,,,TRUE,TRUE,vazool/Grape_Ice.png
-206,Vozol,Watermelon Bubblegum,Жидкости,50,,,,TRUE,TRUE,vazool/Watermelon_Bubblegum.png
-207,Vozol,Pomegranate Lemonade,Жидкости,50,,,,TRUE,TRUE,vazool/Pomegranate_Lemonade.png
-208,Vozol,Mint Ice,Жидкости,50,,,,FALSE,TRUE,vazool/Mint_Ice.png
+1,Elf Liq,Blackcurrant Aniseed,Жидкости,60,50,,,TRUE,TRUE,elf/Blackcurrant_Aniseed.png
+2,Elf Liq,Pineapple Colada,Жидкости,60,50,,,TRUE,TRUE,elf/Pineapple_Colada.png
+3,Elf Liq,Strawberry Snoow,Жидкости,60,50,,,TRUE,TRUE,elf/Strawberry_Snoow.png
+4,Elf Liq,Blue Razz Lemonade,Жидкости,60,50,,,TRUE,TRUE,elf/Blue_Razz_Lemonade.png
+5,Elf Liq,Green Grape Rose,Жидкости,60,50,,,TRUE,TRUE,elf/Green_Grape_Rose.png
+6,Elf Liq,Sour Watermelon Gummy,Жидкости,60,50,,,TRUE,TRUE,elf/Sour_Watermelon_Gummy.png
+7,Elf Liq,Strawberry Banana,Жидкости,60,50,,,TRUE,TRUE,elf/Strawberry_Banana.png
+8,Elf Liq,Blueberry Raspberry Pomegranate,Жидкости,60,50,,,TRUE,TRUE,elf/Blueberry_Raspberry_Pomegranate.png
+9,Elf Liq,P&B Cloud,Жидкости,60,50,,,TRUE,TRUE,elf/P_B_Cloud.png
+10,Elf Liq,Spearmint,Жидкости,60,50,,,TRUE,TRUE,elf/Spearmint.png
+200,Vozol,Dragon Fruit Banana Cherry,Жидкости,60,50,,,FALSE,FALSE,vazool/Dragon_Fruit_Banana_Cherry.png
+201,Vozol,Purple Candy,Жидкости,60,50,,,TRUE,FALSE,vazool/Purple_Candy.png
+202,Vozol,Pineapple Passion Fruit Lime,Жидкости,60,50,,,TRUE,FALSE,vazool/Pineapple_Passion_Fruit_Lime.png
+203,Vozol,Strawberry Kiwi,Жидкости,60,50,,,TRUE,FALSE,vazool/Strawberry_Kiwi.png
+204,Vozol,Love 777,Жидкости,60,50,,,FALSE,FALSE,vazool/Love_777.png
+205,Vozol,Grape Ice,Жидкости,60,50,,,TRUE,FALSE,vazool/Grape_Ice.png
+206,Vozol,Watermelon Bubblegum,Жидкости,60,50,,,TRUE,FALSE,vazool/Watermelon_Bubblegum.png
+207,Vozol,Pomegranate Lemonade,Жидкости,60,50,,,TRUE,FALSE,vazool/Pomegranate_Lemonade.png
+208,Vozol,Mint Ice,Жидкости,60,50,,,FALSE,FALSE,vazool/Mint_Ice.png
 100,Chaser LUX,Grape Mint,Жидкости,60,50,,,FALSE,TRUE,chaser/Grape_Mint.png
 101,Chaser LUX,Berry Lemonade,Жидкости,60,50,,,FALSE,TRUE,chaser/Berry_Lemonade.png
 102,Chaser LUX,Blackberry Lemonade,Жидкости,60,50,,,FALSE,TRUE,chaser/Blackberry_Lemonade.png
