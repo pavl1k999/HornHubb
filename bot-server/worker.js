@@ -10,6 +10,8 @@
  * Менеджер пишет в тему — бот отправляет покупателю от своего имени (имя менеджера покупатель не видит).
  * У покупателя переписка удаляется по «✅ Выдан» и «❌ Отмена» (без заказа — через CLEAN_HOURS часов), у менеджеров
  * остаётся. Покупателю бот об этом не пишет.
+ * Ветка «📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!» в каждой группе: что администратор туда напишет, бот копией отправляет всем,
+ * кто пользуется ботом (под сообщением — отчёт и кнопка «🗑 Удалить у всех»).
  *
  * Настройки (Cloudflare → Worker → Settings → Variables):
  *   BOT_TOKEN   — токен бота (секрет; вставляет владелец, в код и GitHub не попадает)
@@ -44,7 +46,7 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, name TEXT, lang TEXT, district TEXT,
   banned INTEGER DEFAULT 0, sheet_banned INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0,
   first_seen INTEGER, last_seen INTEGER, last_activity INTEGER DEFAULT 0, sheet_at INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS groups (district TEXT PRIMARY KEY, chat_id INTEGER, orders_thread INTEGER);
+CREATE TABLE IF NOT EXISTS groups (district TEXT PRIMARY KEY, chat_id INTEGER, orders_thread INTEGER, bcast_thread INTEGER);
 CREATE TABLE IF NOT EXISTS topics (user_id INTEGER, district TEXT, thread_id INTEGER, PRIMARY KEY (user_id, district));
 CREATE INDEX IF NOT EXISTS topics_thread ON topics (district, thread_id);
 CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, district TEXT, items TEXT,
@@ -63,6 +65,11 @@ CREATE TABLE IF NOT EXISTS pending (user_id INTEGER, message_id INTEGER, PRIMARY
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, method TEXT, payload TEXT,
   kind TEXT, ref TEXT, not_before INTEGER, tries INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS bcasts (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, album TEXT, msg_ids TEXT, staff TEXT,
+  status TEXT DEFAULT 'send', total INTEGER DEFAULT 0, last_user INTEGER DEFAULT 0, sent INTEGER DEFAULT 0,
+  failed INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0, report_msg INTEGER, lease INTEGER, created_at INTEGER, updated_at INTEGER);
+CREATE UNIQUE INDEX IF NOT EXISTS bcasts_album ON bcasts (chat_id, album);
+CREATE TABLE IF NOT EXISTS bcast_msgs (bcast_id INTEGER, user_id INTEGER, msg_ids TEXT, PRIMARY KEY (bcast_id, user_id));
 `;
 
 /* ── Тексты для покупателя (на языке его Telegram) ─────────────────────── */
@@ -164,11 +171,12 @@ export default {
     await safe(() => remindOrders(C));
     await safe(() => nudgeBuyers(C));
     await safe(() => refreshHelp(C));
+    await safe(() => bcastCron(C));
   },
 };
 
 // Колонки, добавленные позже: в уже созданную таблицу CREATE TABLE IF NOT EXISTS их не добавит
-const LATER_COLUMNS = { orders: ['asked_at INTEGER', 'answered_at INTEGER', 'nudged_at INTEGER'] };
+const LATER_COLUMNS = { orders: ['asked_at INTEGER', 'answered_at INTEGER', 'nudged_at INTEGER'], groups: ['bcast_thread INTEGER'] };
 
 async function migrate(db) {
   for (const [table, cols] of Object.entries(LATER_COLUMNS)) {
@@ -261,6 +269,7 @@ function districtOf(C, name) {
 
 /* ── Telegram ──────────────────────────────────────────────────────────── */
 async function tg(C, method, payload, maxWait = 5) {
+  bump(C); // у бесплатного Cloudflare не больше 50 запросов за запуск — рассылка следит за этим
   let data;
   try {
     const res = await fetch(`${C.api}/bot${C.env.BOT_TOKEN}/${method}`, {
@@ -277,6 +286,7 @@ async function tg(C, method, payload, maxWait = 5) {
 }
 
 async function tgFile(C, method, fields, file) {
+  bump(C);
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) if (v != null) form.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
   form.append(file.field, new Blob([file.content], { type: file.type }), file.name);
@@ -327,9 +337,11 @@ async function verifyInitData(C, initData) {
 }
 
 /* ── База ──────────────────────────────────────────────────────────────── */
-const one = (C, sql, ...args) => C.db.prepare(sql).bind(...args).first();
-const all = async (C, sql, ...args) => (await C.db.prepare(sql).bind(...args).all()).results || [];
-const run = (C, sql, ...args) => C.db.prepare(sql).bind(...args).run();
+// Запросы к базе тоже считаем: у бесплатного Cloudflare за один запуск их не больше 50 (см. рассылку всем)
+const bump = (C) => { C.calls = (C.calls || 0) + 1; };
+const one = (C, sql, ...args) => (bump(C), C.db.prepare(sql).bind(...args).first());
+const all = async (C, sql, ...args) => (bump(C), (await C.db.prepare(sql).bind(...args).all()).results || []);
+const run = (C, sql, ...args) => (bump(C), C.db.prepare(sql).bind(...args).run());
 
 async function upsertUser(C, u, extra = {}) {
   const name = [u.first_name, u.last_name].filter(Boolean).join(' ').slice(0, 100);
@@ -667,6 +679,7 @@ async function onGroup(C, m) {
   if (!thread || thread === group.orders_thread) return;
   if (m.from && m.from.is_bot && !m.sender_chat) return;
   if (!hasContent(m)) return;
+  if (thread === group.bcast_thread) return bcastFromGroup(C, m, group);
   const topic = await one(C, 'SELECT user_id FROM topics WHERE district = ? AND thread_id = ?', group.district, thread);
   if (!topic) return;
   if ((m.text || m.caption || '').trimStart().startsWith('!')) return; // заметка для своих
@@ -742,6 +755,7 @@ async function bindGroup(C, m, args) {
   }
   if (missing.length) return reply(C, m, `⚠️ Боту нужно: ${missing.join(', ')}. Потом снова отправьте команду.`);
   const old = await getGroup(C, district);
+  const mine = await groupByChat(C, m.chat.id);
   let ordersThread = old && old.chat_id === m.chat.id ? old.orders_thread : null;
   if (!ordersThread) {
     const t = await tg(C, 'createForumTopic', { chat_id: m.chat.id, name: '📋 Заказы', icon_color: 0xFFD67E });
@@ -753,10 +767,18 @@ async function bindGroup(C, m, args) {
       await setMeta(C, `help:${m.chat.id}`, h.result.message_id);
     }
   }
+  let bcastThread = mine ? mine.bcast_thread : null;
+  if (bcastThread) { // ветку рассылки могли удалить руками — тогда создаём заново
+    const e = await tg(C, 'editForumTopic', { chat_id: m.chat.id, message_thread_id: bcastThread, name: BCAST_TOPIC }, 0);
+    if (!e.ok && TOPIC_GONE.test(e.description || '')) bcastThread = null;
+  }
   await run(C, 'DELETE FROM groups WHERE chat_id = ? AND district != ?', m.chat.id, district);
-  await run(C, 'INSERT OR REPLACE INTO groups (district, chat_id, orders_thread) VALUES (?, ?, ?)', district, m.chat.id, ordersThread);
+  await run(C, 'INSERT OR REPLACE INTO groups (district, chat_id, orders_thread, bcast_thread) VALUES (?, ?, ?, ?)',
+    district, m.chat.id, ordersThread, bcastThread);
   if (old && old.chat_id !== m.chat.id) await run(C, 'DELETE FROM topics WHERE district = ?', district); // новая группа — темы заведутся заново
-  return reply(C, m, `✅ Группа подключена к району <b>${esc(district)}</b>. Заказы — в теме «📋 Заказы», каждый покупатель — отдельной темой.`);
+  if (!bcastThread) await makeBcastTopic(C, m.chat.id);
+  return reply(C, m, `✅ Группа подключена к району <b>${esc(district)}</b>. Заказы — в теме «📋 Заказы», каждый покупатель — отдельной темой, `
+    + `сообщение всем, кто пользуется ботом, — в ветке «${BCAST_TOPIC}».`);
 }
 
 function helpText(C) {
@@ -771,6 +793,7 @@ function helpText(C) {
     '• «❌ Отмена» тоже удаляет переписку, а потом бот пишет покупателю, что заказ отменён. Нажали по ошибке — «↩️ Вернуть в работу».',
     `• Без заказа переписка у покупателя удаляется через ${C.cfg.cleanH} ч после последнего сообщения. Здесь история остаётся.`,
     `• Если заказ ${C.cfg.remindMin} минут никто не взял — бот напомнит.`,
+    `• «${BCAST_TOPIC}» — что администратор напишет в эту ветку, бот отправит всем, кто пользуется ботом (покупателям всех районов). Начинается с «!» — не отправляется. Отправили по ошибке — «🗑 Удалить у всех» под отчётом.`,
     '',
     '/stats — статистика вкусов (таблица файлом)',
     '/clients — список покупателей (файл)',
@@ -817,6 +840,8 @@ async function onCallback(C, q) {
   const answer = (t) => tg(C, 'answerCallbackQuery', { callback_query_id: q.id, text: t });
   if (!q.message) return answer();
   if (q.message.chat.type === 'private') return onBuyerButton(C, q, answer);
+  const mb = (q.data || '').match(/^b:(\d+):del$/);
+  if (mb) return bcastUndo(C, q, Number(mb[1]), answer);
   const mo = (q.data || '').match(/^o:(\d+):(take|done|cancel|reopen)$/);
   if (!mo) return answer();
   const order = await one(C, 'SELECT * FROM orders WHERE id = ?', Number(mo[1]));
@@ -1263,6 +1288,168 @@ async function remindOrders(C) {
     });
     await run(C, 'UPDATE orders SET reminded = 1 WHERE id = ?', o.id);
   }
+}
+
+/* ── Сообщение всем: ветка «📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!» ──────────────── */
+// Что администратор напишет в эту ветку (в группе любого района), бот копией отправляет всем, кто пользуется ботом.
+// Отправка идёт порциями (у бесплатного Cloudflare не больше 50 запросов за запуск): первая — сразу, дальше — раз в минуту.
+const BCAST_TOPIC = '📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!';
+const BCAST_CHUNK = 25;      // скольким покупателям за один запуск
+const CALLS_LIMIT = 42;      // запросов к Telegram и базе за запуск — с запасом до лимита Cloudflare (50)
+const BCAST_UNDO_H = 47;     // «🗑 Удалить у всех» — пока Telegram даёт удалять (48 часов)
+const ALBUM_WAIT_MS = 5000;  // альбом приходит отдельными сообщениями — ждём, пока придут все части
+const BCAST_MEMO = [
+  '📢 <b>Сообщение всем участникам</b>',
+  '',
+  'Что администратор напишет в эту ветку, бот отправит всем, кто пользуется ботом, — покупателям всех районов. Можно текст, фото, видео, альбом, голосовое.',
+  '',
+  '• Сообщение, которое начинается с «!», не отправляется — заметка для своих.',
+  '• Под каждой рассылкой бот покажет, сколько человек её получили. Отправили по ошибке — кнопка «🗑 Удалить у всех» (Telegram даёт удалить в течение 48 часов).',
+].join('\n');
+
+// Кому уходит: все пользователи бота, кроме заблокированных у нас, заблокировавших бота и с закрытым языком Telegram
+function audience(C) {
+  const where = ['COALESCE(blocked, 0) = 0', 'COALESCE(banned, 0) = 0', 'COALESCE(sheet_banned, 0) = 0'];
+  const args = [];
+  if (C.cfg.langs.length) {
+    where.push(`(COALESCE(lang, '') = '' OR ${C.cfg.langs.map(() => '(lower(lang) = ? OR lower(lang) LIKE ?)').join(' OR ')})`);
+    for (const l of C.cfg.langs) args.push(l, `${l}-%`);
+  }
+  return [where.join(' AND '), args];
+}
+
+function bcastReport(job) {
+  const total = Math.max(job.total || 0, (job.sent || 0) + (job.failed || 0));
+  const lost = job.failed ? `\nНе доставлено: ${job.failed} — заблокировали бота или ни разу его не запускали.` : '';
+  if (job.status === 'gone') return `🗑 Рассылка удалена у покупателей (${job.deleted}).`;
+  if (job.status === 'del') return `🗑 Удаляю рассылку у покупателей… ${job.deleted} из ${job.sent}`;
+  if (job.status === 'stop') return `⚠️ Сообщение удалили из ветки — рассылка остановлена. Успели получить: ${job.sent}.${lost}`;
+  if (job.status === 'done') return `📢 Отправлено всем, кто пользуется ботом: <b>${job.sent}</b> из ${total}.${lost}`;
+  return `📢 Отправляю всем, кто пользуется ботом… ${job.sent} из ${total}`;
+}
+const bcastButtons = (job) => ({
+  inline_keyboard: ['send', 'done', 'stop'].includes(job.status) ? [[{ text: '🗑 Удалить у всех', callback_data: `b:${job.id}:del` }]] : [],
+});
+const bcastShow = (C, job) => job.report_msg && tg(C, 'editMessageText', { chat_id: job.chat_id, message_id: job.report_msg,
+  parse_mode: 'HTML', text: bcastReport(job), reply_markup: bcastButtons(job) });
+
+// Администратор написал в ветку рассылки
+async function bcastFromGroup(C, m, group) {
+  if ((m.text || m.caption || '').trimStart().startsWith('!')) return; // заметка для своих
+  if (!(await isStaff(C, m.chat.id, m))) return reply(C, m, '⛔ Отправлять всем могут только администраторы этой группы.');
+  // части альбома (один media_group_id) собираются в одну рассылку
+  const job = await one(C, `INSERT INTO bcasts (chat_id, album, msg_ids, staff, status, created_at, updated_at)
+    VALUES (?, ?, json_array(?), ?, 'send', ?, ?)
+    ON CONFLICT(chat_id, album) DO UPDATE SET msg_ids = json_insert(bcasts.msg_ids, '$[#]', ?)
+    RETURNING *, json_array_length(msg_ids) AS parts`,
+  m.chat.id, m.media_group_id || null, m.message_id, staffName(m), C.now, C.now, m.message_id);
+  if (!job || job.parts > 1) return;
+  const [where, args] = audience(C);
+  job.total = (await one(C, `SELECT COUNT(*) AS n FROM users WHERE ${where}`, ...args)).n;
+  const rep = await tg(C, 'sendMessage', { chat_id: m.chat.id, message_thread_id: m.message_thread_id, parse_mode: 'HTML',
+    text: bcastReport(job), reply_markup: bcastButtons(job), reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true } });
+  await run(C, 'UPDATE bcasts SET total = ?, report_msg = ? WHERE id = ?', job.total, rep.ok ? rep.result.message_id : null, job.id);
+  if (!m.media_group_id) await runBcasts(C); // одно сообщение — начинаем сразу, альбом — через минуту, когда придут все части
+}
+
+// Порция работы по самой старой незаконченной рассылке (или её удалению). Аренда (lease) не даёт двум запускам
+// отправить одно и то же дважды.
+async function runBcasts(C) {
+  const room = Math.min(BCAST_CHUNK, CALLS_LIMIT - (C.calls || 0) - 8); // 8 — на запись итогов порции
+  if (room <= 0) return;
+  const job = await one(C, `UPDATE bcasts SET lease = ? WHERE id = (SELECT id FROM bcasts WHERE status IN ('send', 'del')
+      AND (album IS NULL OR created_at < ?) AND (lease IS NULL OR lease < ?) ORDER BY id LIMIT 1)
+    AND (lease IS NULL OR lease < ?) RETURNING *`, C.now + 120e3, C.now - ALBUM_WAIT_MS, C.now, C.now);
+  if (!job) return;
+  try {
+    if (job.status === 'send') await sendBcast(C, job, room); else await unsendBcast(C, job, room);
+  } finally {
+    await run(C, 'UPDATE bcasts SET lease = NULL WHERE id = ?', job.id);
+  }
+}
+
+async function sendBcast(C, job, room) {
+  const [where, args] = audience(C);
+  const users = await all(C, `SELECT id FROM users WHERE id > ? AND ${where} ORDER BY id LIMIT ?`, job.last_user, ...args, room);
+  const ids = JSON.parse(job.msg_ids).map(Number).sort((a, b) => a - b);
+  const got = [], blocked = [];
+  let last = job.last_user, failed = 0, paused = false, gone = false;
+  for (const u of users) {
+    const r = await tg(C, 'copyMessages', { chat_id: u.id, from_chat_id: job.chat_id, message_ids: ids, protect_content: true });
+    if (!r.ok && r.parameters && r.parameters.retry_after) { paused = true; break; } // Telegram просит подождать — дальше через минуту
+    if ((r.ok && !r.result.length) || (!r.ok && /to copy not found|no messages to|MESSAGE_ID_INVALID/i.test(r.description || ''))) {
+      gone = true; break; // сообщение удалили из ветки — копировать нечего
+    }
+    last = u.id;
+    if (r.ok) got.push({ u: u.id, m: r.result.map((x) => x.message_id) });
+    else { failed++; if (r.error_code === 403) blocked.push(u.id); }
+  }
+  if (got.length) {
+    await run(C, `INSERT OR REPLACE INTO bcast_msgs (bcast_id, user_id, msg_ids)
+      SELECT ?, json_extract(value, '$.u'), json_extract(value, '$.m') FROM json_each(?)`, job.id, JSON.stringify(got));
+  }
+  if (blocked.length) await run(C, 'UPDATE users SET blocked = 1 WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(blocked));
+  const status = gone ? 'stop' : !paused && users.length < room ? 'done' : 'send';
+  // пока шла порция, могли нажать «🗑 Удалить у всех» — тогда статус не трогаем
+  const upd = await one(C, `UPDATE bcasts SET last_user = ?, sent = sent + ?, failed = failed + ?, updated_at = ?,
+    status = CASE WHEN status = 'send' THEN ? ELSE status END WHERE id = ? RETURNING *`, last, got.length, failed, C.now, status, job.id);
+  if (upd && (got.length || failed || upd.status !== 'send')) await bcastShow(C, upd);
+}
+
+async function unsendBcast(C, job, room) {
+  const rows = await all(C, 'SELECT user_id, msg_ids FROM bcast_msgs WHERE bcast_id = ? LIMIT ?', job.id, room);
+  const done = [];
+  let paused = false;
+  for (const row of rows) {
+    const r = await tg(C, 'deleteMessages', { chat_id: row.user_id, message_ids: JSON.parse(row.msg_ids) });
+    if (!r.ok && r.parameters && r.parameters.retry_after) { paused = true; break; }
+    done.push(row.user_id); // не вышло (покупатель удалил чат) — больше не пробуем
+  }
+  if (done.length) {
+    await run(C, 'DELETE FROM bcast_msgs WHERE bcast_id = ? AND user_id IN (SELECT value FROM json_each(?))', job.id, JSON.stringify(done));
+  }
+  const upd = await one(C, 'UPDATE bcasts SET deleted = deleted + ?, updated_at = ?, status = ? WHERE id = ? RETURNING *',
+    done.length, C.now, !paused && rows.length < room ? 'gone' : 'del', job.id);
+  if (upd) await bcastShow(C, upd);
+}
+
+// «🗑 Удалить у всех» под отчётом
+async function bcastUndo(C, q, id, answer) {
+  const job = await one(C, 'SELECT * FROM bcasts WHERE id = ?', id);
+  if (!job || job.chat_id !== q.message.chat.id) return answer('Рассылка не найдена');
+  if (!(await isStaff(C, q.message.chat.id, q))) return answer('Только администраторы группы');
+  if (job.status === 'del' || job.status === 'gone') return answer('Рассылка уже удаляется');
+  if (C.now - job.created_at > BCAST_UNDO_H * 3600e3) {
+    await tg(C, 'editMessageReplyMarkup', { chat_id: job.chat_id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } });
+    return answer('Прошло больше 48 часов — Telegram уже не даёт удалить');
+  }
+  const upd = await one(C, `UPDATE bcasts SET status = 'del', updated_at = ? WHERE id = ? AND status IN ('send', 'done', 'stop') RETURNING *`, C.now, id);
+  if (!upd) return answer('Рассылка уже удаляется');
+  await answer('🗑 Удаляю у всех…');
+  await bcastShow(C, upd);
+  await runBcasts(C);
+}
+
+async function makeBcastTopic(C, chatId) {
+  const t = await tg(C, 'createForumTopic', { chat_id: chatId, name: BCAST_TOPIC, icon_color: 0xFB6F5F });
+  if (!t.ok) return null;
+  const thread = t.result.message_thread_id;
+  await run(C, 'UPDATE groups SET bcast_thread = ? WHERE chat_id = ?', thread, chatId);
+  const h = await tg(C, 'sendMessage', { chat_id: chatId, message_thread_id: thread, parse_mode: 'HTML', text: BCAST_MEMO });
+  if (h.ok) await tg(C, 'pinChatMessage', { chat_id: chatId, message_id: h.result.message_id, disable_notification: true });
+  return thread;
+}
+
+// Раз в минуту: ветка рассылки в группах, подключённых раньше; старые записи для удаления; следующая порция рассылки
+async function bcastCron(C) {
+  for (const g of await all(C, 'SELECT chat_id FROM groups WHERE bcast_thread IS NULL')) {
+    const key = `bcast_try:${g.chat_id}`;
+    if (C.now - (Number(await getMeta(C, key)) || 0) < 30 * 60e3) continue; // не вышло недавно — пробуем раз в полчаса
+    await setMeta(C, key, C.now);
+    await makeBcastTopic(C, g.chat_id);
+  }
+  await run(C, 'DELETE FROM bcast_msgs WHERE bcast_id IN (SELECT id FROM bcasts WHERE created_at < ?)', C.now - 48 * 3600e3);
+  await runBcasts(C);
 }
 
 // Сторож: если вебхук бота кто-то переключил на свой сервер — возвращаем и пишем владельцам
