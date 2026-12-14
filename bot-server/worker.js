@@ -61,35 +61,35 @@ CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id
 /* ── Тексты для покупателя (на языке его Telegram) ─────────────────────── */
 const T = {
   ru: {
-    hello: '👋 Привет! Это <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка ниже.\n💬 Вопрос менеджеру — просто напишите сюда.\n\n🧹 Переписка удаляется через {h} ч после последнего сообщения.',
+    hello: '👋 Привет! Это <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка ниже.\n💬 Вопрос менеджеру — просто напишите сюда.\n\n🧹 Переписка удаляется, когда заказ выдан, а без заказа — через {h} ч после последнего сообщения.',
     shop: '🛍 Открыть магазин',
     pickDistrict: '📍 Выберите ваш район — сообщение получит менеджер этого района:',
     district: '📍 Район: <b>{d}</b>. Менеджер ответит здесь.',
     accepted: '✅ <b>Заказ №{n} принят!</b>',
     total: '💰 Итого: <b>{t}</b>',
-    after: 'Менеджер скоро ответит здесь.\n🧹 Переписка удаляется через {h} ч после последнего сообщения.',
+    after: 'Менеджер скоро ответит здесь.\n🧹 Переписка удалится, когда заказ будет выдан.',
     denied: '⛔ Доступ закрыт.',
     notReady: '⏳ Чат с менеджером этого района ещё не подключён. Попробуйте чуть позже.',
   },
   uk: {
-    hello: '👋 Привіт! Це <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка нижче.\n💬 Питання менеджеру — просто напишіть сюди.\n\n🧹 Листування видаляється через {h} год після останнього повідомлення.',
+    hello: '👋 Привіт! Це <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка нижче.\n💬 Питання менеджеру — просто напишіть сюди.\n\n🧹 Листування видаляється, коли замовлення видано, а без замовлення — через {h} год після останнього повідомлення.',
     shop: '🛍 Відкрити магазин',
     pickDistrict: '📍 Оберіть ваш район — повідомлення отримає менеджер цього району:',
     district: '📍 Район: <b>{d}</b>. Менеджер відповість тут.',
     accepted: '✅ <b>Замовлення №{n} прийнято!</b>',
     total: '💰 Разом: <b>{t}</b>',
-    after: 'Менеджер скоро відповість тут.\n🧹 Листування видаляється через {h} год після останнього повідомлення.',
+    after: 'Менеджер скоро відповість тут.\n🧹 Листування видалиться, коли замовлення буде видано.',
     denied: '⛔ Доступ закрито.',
     notReady: '⏳ Чат з менеджером цього району ще не підключено. Спробуйте трохи пізніше.',
   },
   en: {
-    hello: '👋 Hi! This is <b>HORN HUB</b>.\n\n🛍 The shop — button below.\n💬 Question for the manager — just write here.\n\n🧹 The chat is deleted {h} h after the last message.',
+    hello: '👋 Hi! This is <b>HORN HUB</b>.\n\n🛍 The shop — button below.\n💬 Question for the manager — just write here.\n\n🧹 The chat is deleted once your order is handed over, or {h} h after the last message if there’s no order.',
     shop: '🛍 Open the shop',
     pickDistrict: '📍 Choose your district — the message goes to that district’s manager:',
     district: '📍 District: <b>{d}</b>. The manager will reply here.',
     accepted: '✅ <b>Order #{n} accepted!</b>',
     total: '💰 Total: <b>{t}</b>',
-    after: 'The manager will reply here soon.\n🧹 The chat is deleted {h} h after the last message.',
+    after: 'The manager will reply here soon.\n🧹 The chat will be deleted once the order is handed over.',
     denied: '⛔ Access denied.',
     notReady: '⏳ The chat with this district’s manager isn’t connected yet. Please try a bit later.',
   },
@@ -137,6 +137,7 @@ export default {
     await safe(() => watchWebhook(C));
     await safe(() => cleanChats(C));
     await safe(() => remindOrders(C));
+    await safe(() => refreshHelp(C));
   },
 };
 
@@ -655,7 +656,10 @@ async function bindGroup(C, m, args) {
     if (!t.ok) return reply(C, m, `⚠️ Не получилось создать тему «Заказы»: ${esc(t.description)}`);
     ordersThread = t.result.message_thread_id;
     const h = await tg(C, 'sendMessage', { chat_id: m.chat.id, message_thread_id: ordersThread, parse_mode: 'HTML', text: helpText(C) });
-    if (h.ok) await tg(C, 'pinChatMessage', { chat_id: m.chat.id, message_id: h.result.message_id, disable_notification: true });
+    if (h.ok) {
+      await tg(C, 'pinChatMessage', { chat_id: m.chat.id, message_id: h.result.message_id, disable_notification: true });
+      await setMeta(C, `help:${m.chat.id}`, h.result.message_id);
+    }
   }
   await run(C, 'DELETE FROM groups WHERE chat_id = ? AND district != ?', m.chat.id, district);
   await run(C, 'INSERT OR REPLACE INTO groups (district, chat_id, orders_thread) VALUES (?, ?, ?)', district, m.chat.id, ordersThread);
@@ -670,13 +674,45 @@ function helpText(C) {
     '• Новые заказы приходят сюда карточками. «🙋 Беру» — заказ ваш, второй менеджер увидит, что он занят. «✅ Выдан» — заказ закрыт и идёт в статистику вкусов.',
     '• Каждый покупатель — отдельная тема. Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет новый заказ за вами.',
     '• Сообщение, которое начинается с «!», покупателю не уходит — заметка для своих.',
-    `• У покупателя переписка удаляется через ${C.cfg.cleanH} ч после последнего сообщения, здесь история остаётся.`,
+    '• «✅ Выдан» сразу удаляет переписку у покупателя (если других открытых заказов у него нет). Пока заказ не выдан — переписка остаётся.',
+    `• Без заказа переписка у покупателя удаляется через ${C.cfg.cleanH} ч после последнего сообщения. Здесь история остаётся.`,
     `• Если заказ ${C.cfg.remindMin} минут никто не взял — бот напомнит.`,
     '',
     '/stats — статистика вкусов (таблица файлом)',
     '/clients — список покупателей (файл)',
     '/ban и /unban — в теме покупателя: заблокировать / разблокировать',
   ].join('\n');
+}
+
+// Поменялся текст памятки — обновляем закреплённое сообщение в «Заказах» всех групп (раз, по расписанию)
+async function refreshHelp(C) {
+  const text = helpText(C);
+  const hash = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(text)))).slice(0, 16);
+  if (await getMeta(C, 'help_hash') === hash) return;
+  const me = await botUser(C);
+  for (const g of await all(C, 'SELECT * FROM groups')) {
+    let id = Number(await getMeta(C, `help:${g.chat_id}`)) || 0;
+    if (!id) { // группа подключена до того, как бот стал запоминать памятку, — ищем её среди закреплённых
+      const chat = await tg(C, 'getChat', { chat_id: g.chat_id });
+      const pin = chat.ok && chat.result.pinned_message;
+      if (pin && pin.from && pin.from.id === me.id && /Как здесь работать/.test(pin.text || '')) id = pin.message_id;
+    }
+    if (id) {
+      const r = await tg(C, 'editMessageText', { chat_id: g.chat_id, message_id: id, parse_mode: 'HTML', text });
+      if (!r.ok && !/not modified/i.test(r.description || '')) {
+        if (!/not found|MESSAGE_ID_INVALID|can't be edited/i.test(r.description || '')) return; // попробуем через минуту
+        id = 0;
+      }
+    }
+    if (!id) {
+      const r = await tg(C, 'sendMessage', { chat_id: g.chat_id, message_thread_id: g.orders_thread, parse_mode: 'HTML', text });
+      if (!r.ok) return;
+      id = r.result.message_id;
+      await tg(C, 'pinChatMessage', { chat_id: g.chat_id, message_id: id, disable_notification: true });
+    }
+    await setMeta(C, `help:${g.chat_id}`, id);
+  }
+  await setMeta(C, 'help_hash', hash);
 }
 
 async function banFromTopic(C, m, group, ban) {
@@ -719,7 +755,8 @@ async function onCallback(C, q) {
   if (!allowed[act].includes(order.status)) return answer(`Заказ уже ${STATUS[order.status].label}${order.staff ? ` (${order.staff})` : ''}`);
   if (act === 'take' && order.staff && order.staff !== who) return answer(`Уже взял(а) ${order.staff}`);
   const next = { take: 'taken', done: 'done', cancel: 'cancelled', reopen: 'taken' }[act];
-  await setStatus(C, order, next, who, group);
+  const wiped = await setStatus(C, order, next, who, group);
+  if (wiped) return answer('✅ Выдан. Переписка у покупателя удалена');
   return answer({ taken: '🙋 Заказ ваш', done: '✅ Выдан', cancelled: '❌ Отменён' }[next]);
 }
 
@@ -741,6 +778,11 @@ async function setStatus(C, order, status, who, group, user) {
   }
   const last = await lastOrder(C, order.user_id, order.district);
   if (last && last.id === order.id) await renameTopic(C, user, group);
+  if (status !== 'done') return false;
+  const open = await one(C, `SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN ('new', 'taken')`, order.user_id);
+  if (open.n) return false; // у покупателя есть другой невыданный заказ — переписка ещё нужна
+  await wipeChat(C, order.user_id);
+  return true;
 }
 
 /* ── Заказы из магазина ── */
@@ -941,28 +983,36 @@ function toCsv(rows) {
 toCsv.bom = '﻿';
 const fileSafe = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l').replace(/[^\w-]+/g, '_').toLowerCase();
 
-/* ── По расписанию (каждые 10 минут) ───────────────────────────────────── */
+/* ── По расписанию (каждую минуту) ──────────────────────────────────────── */
 // Удаляем переписку у покупателей, которые молчат дольше CLEAN_HOURS
+// Пока у покупателя есть невыданный заказ, переписку по таймеру не трогаем — её удалит кнопка «✅ Выдан».
+// Сообщения старше 44 ч удаляются в любом случае: позже Telegram удалить их уже не даст.
+const OPEN_ORDERS = "SELECT user_id FROM orders WHERE status IN ('new', 'taken') AND user_id IS NOT NULL";
+
+async function deleteInChat(C, userId, ids) {
+  for (let i = 0; i < ids.length; i += 100) {
+    const r = await tg(C, 'deleteMessages', { chat_id: userId, message_ids: ids.slice(i, i + 100) });
+    if (!r.ok && r.error_code === 403) { await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', userId); return; }
+  }
+}
+
 async function cleanChats(C) {
   const idle = C.now - C.cfg.cleanH * 3600e3;
   const hard = C.now - HARD_DELETE_H * 3600e3;
   const dead = C.now - DEAD_H * 3600e3;
-  const rows = await all(C, `SELECT m.user_id, m.user_msg FROM msgs m
-    WHERE m.at > ? AND (m.at < ? OR m.user_id IN (SELECT id FROM users WHERE last_activity < ?))
-      AND m.user_id IN (SELECT DISTINCT m2.user_id FROM msgs m2 JOIN users u ON u.id = m2.user_id
-        WHERE m2.at > ? AND (m2.at < ? OR u.last_activity < ?) LIMIT 25)
+  // пора удалять: сообщению больше 44 ч, или покупатель молчит дольше CLEAN_HOURS и невыданных заказов у него нет
+  const due = (m, u) => `(${m}.at < ? OR (${u}.last_activity < ? AND ${u}.id NOT IN (${OPEN_ORDERS})))`;
+  const rows = await all(C, `SELECT m.user_id, m.user_msg FROM msgs m JOIN users u ON u.id = m.user_id
+    WHERE m.at > ? AND ${due('m', 'u')}
+      AND m.user_id IN (SELECT DISTINCT m2.user_id FROM msgs m2 JOIN users u2 ON u2.id = m2.user_id
+        WHERE m2.at > ? AND ${due('m2', 'u2')} LIMIT 25)
     ORDER BY m.user_id, m.user_msg LIMIT 2000`, dead, hard, idle, dead, hard, idle);
   const byUser = new Map();
   for (const r of rows) {
     if (!byUser.has(r.user_id)) byUser.set(r.user_id, []);
     byUser.get(r.user_id).push(r.user_msg);
   }
-  for (const [userId, ids] of byUser) {
-    for (let i = 0; i < ids.length; i += 100) {
-      const r = await tg(C, 'deleteMessages', { chat_id: userId, message_ids: ids.slice(i, i + 100) });
-      if (!r.ok && r.error_code === 403) await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', userId);
-    }
-  }
+  for (const [userId, ids] of byUser) await deleteInChat(C, userId, ids);
   if (byUser.size) {
     const stmts = [];
     for (const [userId, ids] of byUser) {
@@ -972,6 +1022,17 @@ async function cleanChats(C) {
     await C.db.batch(stmts);
   }
   await run(C, 'DELETE FROM msgs WHERE at < ?', dead);
+}
+
+// «✅ Выдан»: удаляем у покупателя всю переписку с ботом, которую Telegram ещё даёт удалить (моложе 48 ч)
+async function wipeChat(C, userId) {
+  const rows = await all(C, 'SELECT user_msg FROM msgs WHERE user_id = ? AND at > ? ORDER BY user_msg', userId, C.now - DEAD_H * 3600e3);
+  await deleteInChat(C, userId, rows.map((r) => r.user_msg));
+  await C.db.batch([
+    C.db.prepare('DELETE FROM msgs WHERE user_id = ?').bind(userId),
+    C.db.prepare('DELETE FROM pending WHERE user_id = ?').bind(userId),
+  ]);
+  return rows.length;
 }
 
 // Напоминание: новый заказ никто не взял
