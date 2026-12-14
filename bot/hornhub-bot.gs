@@ -64,13 +64,18 @@ function tg_(method, payload) {
 }
 
 /* ── Магазин присылает сюда покупателя, который открыл магазин ──
-   В ответ магазин узнаёт, не заблокирован ли покупатель: {"access": "ok" | "blocked"}. */
+   В ответ магазин узнаёт, не заблокирован ли покупатель: {"access": "ok" | "blocked"}.
+   Сервер бота поддержки (bot-server) присылает сюда тех, кто написал боту (type: "botUser"). */
 function doPost(e) {
   let access = 'unknown';
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    const user = verifyInitData_(body.initData || '', token_());
-    if (user && user.id) access = saveSubscriber_(user) ? 'blocked' : 'ok';
+    if (body.type === 'botUser') {
+      access = saveBotUser_(body);
+    } else {
+      const user = verifyInitData_(body.initData || '', token_());
+      if (user && user.id) access = saveSubscriber_(user) ? 'blocked' : 'ok';
+    }
   } catch (err) {
     console.warn('doPost: ' + err);
   }
@@ -100,6 +105,29 @@ function verifyInitData_(initData, botToken) {
   const hex = sign.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
   if (hex !== hash) return null;
   try { return JSON.parse(params.user || 'null'); } catch (e) { return null; }
+}
+
+// Сервер бота подписывает данные тем же токеном бота — чужой запрос не пройдёт
+function hmacHex_(message, key) {
+  const sign = Utilities.computeHmacSha256Signature(Utilities.newBlob(message).getBytes(), Utilities.newBlob(key).getBytes());
+  return sign.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
+}
+
+function saveBotUser_(body) {
+  const token = token_();
+  const ts = Number(body.ts);
+  if (!ts || Math.abs(Date.now() / 1000 - ts) > 300) return 'unknown'; // старый или поддельный запрос
+  const user = String(body.user || ''), last = String(body.lastMessage || ''), hook = String(body.webhook || '');
+  if (hmacHex_(ts + '\n' + user + '\n' + last + '\n' + hook, token) !== String(body.sig || '')) return 'unknown';
+  // адрес сервера бота запоминаем один раз — сторож не будет считать его чужим.
+  // Сменили адрес сервера — удалите свойство скрипта botServer, оно запишется заново.
+  const props = PropertiesService.getScriptProperties();
+  if (/^https?:\/\//.test(hook) && !props.getProperty('botServer')) props.setProperty('botServer', hook);
+  if (!user) return 'ok'; // сервер только представился (при установке)
+  const u = JSON.parse(user);
+  if (!u || !/^\d+$/.test(String(u.id))) return 'unknown';
+  const time = Utilities.formatDate(new Date(ts * 1000), Session.getScriptTimeZone(), 'dd.MM HH:mm');
+  return saveSubscriber_(u, last ? time + ' — ' + last.slice(0, 300) : '') ? 'blocked' : 'ok';
 }
 
 /* ── Лист «Подписчики» ──────────────────────────────────── */
@@ -358,10 +386,13 @@ function guardReport_() {
   const me = tg_('getMe');
   if (!me.ok) return ['Токен в BOT_TOKEN не работает (' + me.description + '). Если вы его не меняли — проверьте @BotFather.'];
 
-  // 1) кто-то подключил бота к своему серверу (мы вебхук не используем)
+  // 1) кто-то подключил бота к своему серверу. Свой сервер бота поддержки (bot-server)
+  //    запоминается сам при первом обращении (свойство botServer) — его не трогаем.
   const hook = tg_('getWebhookInfo');
-  if (hook.ok && hook.result.url) {
-    alerts.push('Бот подключён к чужому серверу: ' + hook.result.url + '. Так перехватывают сообщения и список подписчиков.');
+  const own = PropertiesService.getScriptProperties().getProperty('botServer');
+  if (hook.ok && hook.result.url && hook.result.url !== own) {
+    alerts.push('Бот подключён к чужому серверу: ' + hook.result.url + '. Так перехватывают сообщения и список подписчиков.' +
+      (own ? ' Ваш сервер бота: ' + own + ' — он сам вернёт бота себе в течение минуты, но токен всё равно смените.' : ''));
   }
   // 2) изменились имя или описание бота
   const saved = PropertiesService.getScriptProperties().getProperty('botProfile');

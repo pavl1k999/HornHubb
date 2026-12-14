@@ -1,0 +1,1074 @@
+/**
+ * HORN HUB — сервер бота (Cloudflare Worker).
+ *
+ * Один общий бот. Покупатель пишет боту как в обычный чат и оформляет заказы в магазине (Mini App).
+ * Всё уходит в закрытую группу менеджеров его района: каждый покупатель — отдельная тема,
+ * заказы — карточками в теме «📋 Заказы» с кнопками. Менеджер пишет в тему — бот отправляет
+ * покупателю от своего имени (имя менеджера покупатель не видит). У покупателя переписка
+ * удаляется через CLEAN_HOURS часов после последнего сообщения, у менеджеров остаётся.
+ *
+ * Настройки (Cloudflare → Worker → Settings → Variables):
+ *   BOT_TOKEN   — токен бота (секрет; вставляет владелец, в код и GitHub не попадает)
+ *   OWNER_IDS   — номера Telegram владельцев через запятую: подключают группы, видят всю статистику
+ *   SHOP_URL    — адрес магазина (кнопка «Открыть магазин»)
+ *   SHEET_HOOK  — ссылка на скрипт Google-таблицы (список подписчиков и блокировки), можно пусто
+ *   DISTRICTS   — районы через запятую (по умолчанию Bemowo,Ożarów)
+ *   CLEAN_HOURS — через сколько часов тишины чистить чат покупателя (по умолчанию 24)
+ *   REMIND_MIN  — через сколько минут напомнить о новом заказе, который никто не взял (по умолчанию 10)
+ * База — Cloudflare D1, привязка DB. Таблицы создаются сами.
+ *
+ * Telegram пускает в одну группу не больше 20 сообщений бота в минуту. Что не влезло — ждёт в очереди
+ * (таблица outbox) и уходит по расписанию раз в минуту, ничего не теряется.
+ * Пошаговая установка — README.md в этой папке.
+ */
+
+const DEFAULTS = {
+  DISTRICTS: 'Bemowo,Ożarów',
+  ALLOWED_LANGS: 'uk,ru,en',
+  CLEAN_HOURS: '24',
+  REMIND_MIN: '10',
+  TZ: 'Europe/Warsaw',
+};
+const HARD_DELETE_H = 44;   // старше — удаляем даже посреди разговора (Telegram даёт удалять только 48 часов)
+const DEAD_H = 47.5;        // старше — удалить уже нельзя, просто забываем
+const ORDER_GAP_MS = 15000; // не чаще одного заказа в 15 секунд от одного человека
+const ORDER_NO_BASE = 1000; // номера заказов начинаются с 1001
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, name TEXT, lang TEXT, district TEXT,
+  banned INTEGER DEFAULT 0, sheet_banned INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0,
+  first_seen INTEGER, last_seen INTEGER, last_activity INTEGER DEFAULT 0, sheet_at INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS groups (district TEXT PRIMARY KEY, chat_id INTEGER, orders_thread INTEGER);
+CREATE TABLE IF NOT EXISTS topics (user_id INTEGER, district TEXT, thread_id INTEGER, PRIMARY KEY (user_id, district));
+CREATE INDEX IF NOT EXISTS topics_thread ON topics (district, thread_id);
+CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, district TEXT, items TEXT,
+  total REAL, saved REAL, comment TEXT, status TEXT DEFAULT 'new', staff TEXT, created_at INTEGER, updated_at INTEGER,
+  card_msg INTEGER, topic_msg INTEGER, reminded INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS orders_user ON orders (user_id, district);
+CREATE INDEX IF NOT EXISTS orders_status ON orders (status, created_at);
+CREATE TABLE IF NOT EXISTS order_items (order_id INTEGER, product_id INTEGER, brand TEXT, flavor TEXT, qty INTEGER, price REAL);
+CREATE INDEX IF NOT EXISTS order_items_order ON order_items (order_id);
+CREATE TABLE IF NOT EXISTS msgs (user_id INTEGER, user_msg INTEGER, group_chat INTEGER, group_msg INTEGER, at INTEGER,
+  PRIMARY KEY (user_id, user_msg));
+CREATE INDEX IF NOT EXISTS msgs_group ON msgs (group_chat, group_msg);
+CREATE INDEX IF NOT EXISTS msgs_at ON msgs (at);
+CREATE TABLE IF NOT EXISTS pending (user_id INTEGER, message_id INTEGER, PRIMARY KEY (user_id, message_id));
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, method TEXT, payload TEXT,
+  kind TEXT, ref TEXT, not_before INTEGER, tries INTEGER DEFAULT 0);
+`;
+
+/* ── Тексты для покупателя (на языке его Telegram) ─────────────────────── */
+const T = {
+  ru: {
+    hello: '👋 Привет! Это <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка ниже.\n💬 Вопрос менеджеру — просто напишите сюда.\n\n🧹 Переписка удаляется через {h} ч после последнего сообщения.',
+    shop: '🛍 Открыть магазин',
+    pickDistrict: '📍 Выберите ваш район — сообщение получит менеджер этого района:',
+    district: '📍 Район: <b>{d}</b>. Менеджер ответит здесь.',
+    accepted: '✅ <b>Заказ №{n} принят!</b>',
+    total: '💰 Итого: <b>{t}</b>',
+    after: 'Менеджер скоро ответит здесь.\n🧹 Переписка удаляется через {h} ч после последнего сообщения.',
+    denied: '⛔ Доступ закрыт.',
+    notReady: '⏳ Чат с менеджером этого района ещё не подключён. Попробуйте чуть позже.',
+  },
+  uk: {
+    hello: '👋 Привіт! Це <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка нижче.\n💬 Питання менеджеру — просто напишіть сюди.\n\n🧹 Листування видаляється через {h} год після останнього повідомлення.',
+    shop: '🛍 Відкрити магазин',
+    pickDistrict: '📍 Оберіть ваш район — повідомлення отримає менеджер цього району:',
+    district: '📍 Район: <b>{d}</b>. Менеджер відповість тут.',
+    accepted: '✅ <b>Замовлення №{n} прийнято!</b>',
+    total: '💰 Разом: <b>{t}</b>',
+    after: 'Менеджер скоро відповість тут.\n🧹 Листування видаляється через {h} год після останнього повідомлення.',
+    denied: '⛔ Доступ закрито.',
+    notReady: '⏳ Чат з менеджером цього району ще не підключено. Спробуйте трохи пізніше.',
+  },
+  en: {
+    hello: '👋 Hi! This is <b>HORN HUB</b>.\n\n🛍 The shop — button below.\n💬 Question for the manager — just write here.\n\n🧹 The chat is deleted {h} h after the last message.',
+    shop: '🛍 Open the shop',
+    pickDistrict: '📍 Choose your district — the message goes to that district’s manager:',
+    district: '📍 District: <b>{d}</b>. The manager will reply here.',
+    accepted: '✅ <b>Order #{n} accepted!</b>',
+    total: '💰 Total: <b>{t}</b>',
+    after: 'The manager will reply here soon.\n🧹 The chat is deleted {h} h after the last message.',
+    denied: '⛔ Access denied.',
+    notReady: '⏳ The chat with this district’s manager isn’t connected yet. Please try a bit later.',
+  },
+};
+
+const STATUS = {
+  new: { icon: '🆕', label: 'новый — никто не взял' },
+  taken: { icon: '💬', label: 'в работе' },
+  done: { icon: '✅', label: 'выдан' },
+  cancelled: { icon: '❌', label: 'отменён' },
+};
+
+const CONTENT_KEYS = ['text', 'photo', 'video', 'voice', 'video_note', 'sticker', 'document', 'audio', 'animation',
+  'location', 'venue', 'contact', 'dice', 'poll'];
+
+/* ── Вход ──────────────────────────────────────────────────────────────── */
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (request.method === 'OPTIONS') return cors(new Response(null, { status: 204 }));
+    if (!env.BOT_TOKEN || !env.DB) return text('Бот не настроен: нужны секрет BOT_TOKEN и база D1 с привязкой DB.', 500);
+    const C = await context(env, ctx);
+    try {
+      if (url.pathname === '/tg' && request.method === 'POST') {
+        if (request.headers.get('X-Telegram-Bot-Api-Secret-Token') !== await webhookSecret(C)) return text('forbidden', 403);
+        const update = await request.json();
+        await handleUpdate(C, update);
+        return text('ok');
+      }
+      if (url.pathname === '/order' && request.method === 'POST') return cors(json(await apiOrder(C, await readJson(request))));
+      if (url.pathname === '/hello' && request.method === 'POST') return cors(json(await apiHello(C, await readJson(request))));
+      if (url.pathname === '/setup') return text(await setup(C, `${url.origin}/tg`));
+      return text('HORN HUB bot: работает');
+    } catch (e) {
+      console.log('ошибка', e && e.stack || e);
+      if (url.pathname === '/tg') return text('ok'); // иначе Telegram будет повторять одно и то же
+      return cors(json({ ok: false, error: 'server' }, 500));
+    }
+  },
+
+  async scheduled(event, env, ctx) {
+    if (!env.BOT_TOKEN || !env.DB) return;
+    const C = await context(env, ctx);
+    await safe(() => flushOutbox(C));
+    await safe(() => watchWebhook(C));
+    await safe(() => cleanChats(C));
+    await safe(() => remindOrders(C));
+  },
+};
+
+let schemaReady = false;
+const memo = { staff: new Map(), botUser: null, secret: null };
+
+async function context(env, ctx) {
+  const cfg = {
+    districts: (env.DISTRICTS || DEFAULTS.DISTRICTS).split(',').map((s) => s.trim()).filter(Boolean),
+    langs: (env.ALLOWED_LANGS ?? DEFAULTS.ALLOWED_LANGS).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+    // Telegram даёт удалять сообщения не старше 48 ч — дольше 44 ч держать переписку нельзя
+    cleanH: Math.min(HARD_DELETE_H, Math.max(1, Number(env.CLEAN_HOURS) || Number(DEFAULTS.CLEAN_HOURS))),
+    remindMin: Number(env.REMIND_MIN || DEFAULTS.REMIND_MIN),
+    owners: String(env.OWNER_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean),
+    shopUrl: env.SHOP_URL || '',
+    tz: env.TZ || DEFAULTS.TZ,
+  };
+  const C = { env, ctx, db: env.DB, cfg, now: Date.now(), api: (env.TG_API || 'https://api.telegram.org').replace(/\/$/, '') };
+  if (!schemaReady) {
+    await env.DB.exec(SCHEMA.replace(/\n(?!CREATE)/g, ' ').trim());
+    schemaReady = true;
+  }
+  return C;
+}
+
+async function safe(fn) {
+  try { await fn(); } catch (e) { console.log('ошибка', e && e.stack || e); }
+}
+
+/* ── Мелочи ────────────────────────────────────────────────────────────── */
+const enc = new TextEncoder();
+const text = (s, status = 200) => new Response(s, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
+function cors(res) {
+  res.headers.set('Access-Control-Allow-Origin', '*');
+  res.headers.set('Access-Control-Allow-Headers', 'content-type');
+  res.headers.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  return res;
+}
+async function readJson(request) {
+  try { return JSON.parse(await request.text()); } catch { return {}; }
+}
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const fill = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => v[k] ?? '');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+const orderNo = (id) => id + ORDER_NO_BASE;
+const money = (n) => `${Math.round(Number(n) * 100) / 100} zł`;
+
+function langOf(code) {
+  const l = String(code || '').toLowerCase();
+  if (l.startsWith('uk')) return 'uk';
+  if (l.startsWith('en')) return 'en';
+  return 'ru';
+}
+function langBlocked(C, code) {
+  const l = String(code || '').toLowerCase();
+  if (!l || !C.cfg.langs.length) return false;
+  return !C.cfg.langs.some((a) => l === a || l.startsWith(`${a}-`));
+}
+const isBanned = (u) => Boolean(u && (u.banned || u.sheet_banned));
+const userLabel = (u) => (u.username ? `@${u.username}` : `${u.name || 'Без имени'} (без ника)`);
+
+let timeFmt = null;
+function hhmm(C, ms) {
+  timeFmt ||= new Intl.DateTimeFormat('ru-RU', { timeZone: C.cfg.tz, hour: '2-digit', minute: '2-digit' });
+  return timeFmt.format(new Date(ms));
+}
+let dateFmt = null;
+function dateTime(C, ms) {
+  dateFmt ||= new Intl.DateTimeFormat('ru-RU', { timeZone: C.cfg.tz, day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return dateFmt.format(new Date(ms));
+}
+
+function districtOf(C, name) {
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l').replace(/Ł/g, 'L').toLowerCase().trim();
+  return C.cfg.districts.find((d) => norm(d) === norm(name)) || null;
+}
+
+/* ── Telegram ──────────────────────────────────────────────────────────── */
+async function tg(C, method, payload, maxWait = 5) {
+  let data;
+  try {
+    const res = await fetch(`${C.api}/bot${C.env.BOT_TOKEN}/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload || {}),
+    });
+    data = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
+  } catch (e) {
+    data = { ok: false, description: String(e) };
+  }
+  const wait = data.parameters && data.parameters.retry_after;
+  if (!data.ok && wait && maxWait && wait <= maxWait) { await sleep(wait * 1000 + 200); return tg(C, method, payload, 0); }
+  if (!data.ok) console.log(`Telegram ${method}: ${data.description}`);
+  return data;
+}
+
+async function tgFile(C, method, fields, file) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) if (v != null) form.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+  form.append(file.field, new Blob([file.content], { type: file.type }), file.name);
+  const res = await fetch(`${C.api}/bot${C.env.BOT_TOKEN}/${method}`, { method: 'POST', body: form });
+  return res.json().catch(() => ({ ok: false }));
+}
+
+async function botUser(C) {
+  if (memo.botUser) return memo.botUser;
+  const r = await tg(C, 'getMe');
+  if (r.ok) memo.botUser = r.result;
+  return memo.botUser || {};
+}
+
+// Секрет вебхука выводится из токена: Telegram присылает его в заголовке, чужие запросы отсекаются
+async function webhookSecret(C) {
+  if (memo.secret) return memo.secret;
+  const d = await crypto.subtle.digest('SHA-256', enc.encode(`hornhub-webhook:${C.env.BOT_TOKEN}`));
+  memo.secret = hex(new Uint8Array(d)).slice(0, 48);
+  return memo.secret;
+}
+
+async function hmac(key, msg) {
+  const k = await crypto.subtle.importKey('raw', typeof key === 'string' ? enc.encode(key) : key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', k, typeof msg === 'string' ? enc.encode(msg) : msg));
+}
+
+function sameText(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// Подпись Telegram у данных Mini App: только настоящий покупатель из Telegram
+async function verifyInitData(C, initData) {
+  if (!initData || typeof initData !== 'string') return null;
+  const p = new URLSearchParams(initData);
+  const hash = p.get('hash');
+  if (!hash) return null;
+  p.delete('hash');
+  const check = [...p.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}=${v}`).join('\n');
+  const secret = await hmac('WebAppData', C.env.BOT_TOKEN);
+  if (!sameText(hex(await hmac(secret, check)), hash)) return null;
+  const at = Number(p.get('auth_date')) * 1000;
+  if (!at || C.now - at > 3 * 86400e3) return null;
+  try { return JSON.parse(p.get('user') || 'null'); } catch { return null; }
+}
+
+/* ── База ──────────────────────────────────────────────────────────────── */
+const one = (C, sql, ...args) => C.db.prepare(sql).bind(...args).first();
+const all = async (C, sql, ...args) => (await C.db.prepare(sql).bind(...args).all()).results || [];
+const run = (C, sql, ...args) => C.db.prepare(sql).bind(...args).run();
+
+async function upsertUser(C, u, extra = {}) {
+  const name = [u.first_name, u.last_name].filter(Boolean).join(' ').slice(0, 100);
+  const district = extra.district && districtOf(C, extra.district);
+  return one(C, `INSERT INTO users (id, username, name, lang, district, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET username = excluded.username, name = excluded.name,
+      lang = COALESCE(NULLIF(excluded.lang, ''), users.lang), district = COALESCE(excluded.district, users.district),
+      last_seen = excluded.last_seen, blocked = 0
+    RETURNING *`, u.id, u.username || null, name, u.language_code || '', district || null, C.now, C.now);
+}
+
+const getUser = (C, id) => one(C, 'SELECT * FROM users WHERE id = ?', id);
+const getGroup = (C, district) => one(C, 'SELECT * FROM groups WHERE district = ?', district);
+const groupByChat = (C, chatId) => one(C, 'SELECT * FROM groups WHERE chat_id = ?', chatId);
+const touch = (C, userId) => run(C, 'UPDATE users SET last_activity = ? WHERE id = ?', C.now, userId);
+
+// Запоминаем каждое сообщение в чате покупателя — чтобы потом удалить
+function track(C, userId, userMsg, groupChat = null, groupMsg = null) {
+  return run(C, 'INSERT OR REPLACE INTO msgs (user_id, user_msg, group_chat, group_msg, at) VALUES (?, ?, ?, ?, ?)',
+    userId, userMsg, groupChat, groupMsg, C.now);
+}
+
+async function getMeta(C, k) {
+  const r = await one(C, 'SELECT v FROM meta WHERE k = ?', k);
+  return r ? r.v : null;
+}
+const setMeta = (C, k, v) => run(C, 'INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', k, String(v));
+
+/* ── Отправка в группу с очередью ──────────────────────────────────────── */
+// kind: 'relay' (сообщение покупателя, ref = «user_id:user_msg»), 'card' (карточка заказа, ref = «order_id:card_msg|topic_msg»),
+// 'plain' (без продолжения). Если в группе уже есть очередь — встаём в её конец, чтобы не перепутать порядок.
+async function groupSend(C, chatId, method, payload, kind = 'plain', ref = '') {
+  const q = await one(C, 'SELECT COUNT(*) AS n, MAX(not_before) AS nb FROM outbox WHERE chat_id = ?', chatId);
+  let notBefore = q.n ? q.nb : 0;
+  if (!q.n) {
+    const r = await tg(C, method, payload);
+    if (r.ok) { await afterSend(C, kind, ref, r); return r; }
+    const wait = r.parameters && r.parameters.retry_after;
+    if (!wait) return r;
+    notBefore = C.now + wait * 1000;
+  }
+  await run(C, 'INSERT INTO outbox (chat_id, method, payload, kind, ref, not_before) VALUES (?, ?, ?, ?, ?, ?)',
+    chatId, method, kind === 'card' ? '{}' : JSON.stringify(payload), kind, ref, notBefore);
+  return { ok: true, queued: true };
+}
+
+async function afterSend(C, kind, ref, r) {
+  const id = r.result && r.result.message_id;
+  if (!id) return;
+  if (kind === 'relay') {
+    const [userId, userMsg] = ref.split(':').map(Number);
+    await run(C, 'UPDATE msgs SET group_msg = ? WHERE user_id = ? AND user_msg = ?', id, userId, userMsg);
+  } else if (kind === 'card') {
+    const [orderId, field] = ref.split(':');
+    if (field === 'card_msg' || field === 'topic_msg') await run(C, `UPDATE orders SET ${field} = ? WHERE id = ?`, id, Number(orderId));
+  }
+}
+
+// Карточку строим в момент отправки — чтобы статус был свежим
+async function cardPayload(C, orderId, field) {
+  const order = await one(C, 'SELECT * FROM orders WHERE id = ?', orderId);
+  const group = order && await getGroup(C, order.district);
+  const user = order && await getUser(C, order.user_id);
+  if (!order || !group || !user) return null;
+  const t = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', order.user_id, order.district);
+  const thread = field === 'card_msg' ? group.orders_thread : t && t.thread_id;
+  if (!thread) return null;
+  return { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML', text: orderCard(C, order, user),
+    reply_markup: orderButtons(order, group, field === 'card_msg' ? t && t.thread_id : null) };
+}
+
+async function flushOutbox(C) {
+  const rows = await all(C, 'SELECT * FROM outbox WHERE not_before <= ? ORDER BY id LIMIT 12', C.now);
+  const paused = new Set();
+  const done = [];
+  for (const o of rows) {
+    if (paused.has(o.chat_id)) continue;
+    let payload = JSON.parse(o.payload || '{}');
+    if (o.kind === 'card') {
+      const [orderId, field] = o.ref.split(':');
+      payload = await cardPayload(C, Number(orderId), field);
+      if (!payload) { done.push(o.id); continue; }
+    }
+    const r = await tg(C, o.method, payload, 0);
+    if (r.ok) { await afterSend(C, o.kind, o.ref, r); done.push(o.id); continue; }
+    const wait = r.parameters && r.parameters.retry_after;
+    if (wait) {
+      paused.add(o.chat_id);
+      await run(C, 'UPDATE outbox SET not_before = ? WHERE chat_id = ?', C.now + wait * 1000, o.chat_id);
+    } else if (o.tries >= 2) {
+      done.push(o.id); // настоящая ошибка — после трёх попыток бросаем
+    } else {
+      await run(C, 'UPDATE outbox SET tries = tries + 1, not_before = ? WHERE id = ?', C.now + 60e3, o.id);
+    }
+  }
+  if (done.length) await run(C, `DELETE FROM outbox WHERE id IN (${done.map(() => '?').join(',')})`, ...done);
+}
+
+/* ── Обновления от Telegram ────────────────────────────────────────────── */
+async function handleUpdate(C, u) {
+  if (u.message) {
+    const m = u.message;
+    if (m.chat.type === 'private') return onPrivate(C, m);
+    if (m.chat.type === 'supergroup' || m.chat.type === 'group') return onGroup(C, m);
+  }
+  if (u.callback_query) return onCallback(C, u.callback_query);
+  if (u.my_chat_member && u.my_chat_member.chat.type === 'private') {
+    const st = u.my_chat_member.new_chat_member.status;
+    await run(C, 'UPDATE users SET blocked = ? WHERE id = ?', st === 'kicked' ? 1 : 0, u.my_chat_member.chat.id);
+  }
+}
+
+const hasContent = (m) => CONTENT_KEYS.some((k) => m[k] != null);
+
+function command(C, m, botName) {
+  const t = m.text || '';
+  const mt = t.match(/^\/([a-z_]+)(?:@(\w+))?(?:\s+([\s\S]*))?$/i);
+  if (!mt) return null;
+  if (mt[2] && botName && mt[2].toLowerCase() !== botName.toLowerCase()) return null;
+  return { name: mt[1].toLowerCase(), args: (mt[3] || '').trim() };
+}
+
+/* ── Покупатель пишет боту ── */
+async function onPrivate(C, m) {
+  const from = m.from;
+  if (!from || from.is_bot) return;
+  const user = await upsertUser(C, from);
+  const L = T[langOf(user.lang)];
+  syncSheet(C, from, summary(m), user);
+  if (isBanned(user) || langBlocked(C, from.language_code)) {
+    if ((m.text || '').startsWith('/start')) await tg(C, 'sendMessage', { chat_id: from.id, text: L.denied });
+    return;
+  }
+  const cmd = command(C, m);
+  if (cmd && cmd.name === 'start') {
+    await track(C, from.id, m.message_id);
+    const mo = cmd.args.match(/^o(\d+)$/);
+    if (mo) {
+      const order = await one(C, 'SELECT * FROM orders WHERE id = ? AND user_id = ?', Number(mo[1]) - ORDER_NO_BASE, from.id);
+      if (order) { await confirmOrder(C, order, user); await touch(C, from.id); return; }
+    }
+    const r = await tg(C, 'sendMessage', {
+      chat_id: from.id, parse_mode: 'HTML', text: fill(L.hello, { h: C.cfg.cleanH }),
+      reply_markup: C.cfg.shopUrl ? { inline_keyboard: [[{ text: L.shop, web_app: { url: C.cfg.shopUrl } }]] } : undefined,
+    });
+    if (r.ok) await track(C, from.id, r.result.message_id);
+    await touch(C, from.id);
+    return;
+  }
+  if (!hasContent(m)) return;
+  await touch(C, from.id);
+  if (!user.district || !C.cfg.districts.includes(user.district)) {
+    if (C.cfg.districts.length === 1) {
+      user.district = C.cfg.districts[0];
+      await run(C, 'UPDATE users SET district = ? WHERE id = ?', user.district, from.id);
+    } else {
+      await track(C, from.id, m.message_id);
+      const waiting = await one(C, 'SELECT COUNT(*) AS n FROM pending WHERE user_id = ?', from.id);
+      await run(C, 'INSERT OR IGNORE INTO pending (user_id, message_id) VALUES (?, ?)', from.id, m.message_id);
+      if (!waiting.n) await askDistrict(C, user);
+      return;
+    }
+  }
+  await relayToGroup(C, user, m);
+}
+
+function summary(m) {
+  if (m.text) return m.text.slice(0, 300);
+  if (m.caption) return m.caption.slice(0, 300);
+  const kind = CONTENT_KEYS.find((k) => m[k] != null);
+  return kind ? `[${kind}]` : '';
+}
+
+async function askDistrict(C, user) {
+  const L = T[langOf(user.lang)];
+  const r = await tg(C, 'sendMessage', {
+    chat_id: user.id, text: L.pickDistrict,
+    reply_markup: { inline_keyboard: C.cfg.districts.map((d) => [{ text: `📍 ${d}`, callback_data: `d:${d}` }]) },
+  });
+  if (r.ok) await track(C, user.id, r.result.message_id);
+}
+
+// Сообщение покупателя → тема в группе его района
+async function relayToGroup(C, user, m) {
+  const group = await getGroup(C, user.district);
+  if (!group) {
+    const r = await tg(C, 'sendMessage', { chat_id: user.id, text: T[langOf(user.lang)].notReady });
+    if (r.ok) await track(C, user.id, r.result.message_id);
+    await track(C, user.id, m.message_id);
+    return false;
+  }
+  let replyTo = null;
+  if (m.reply_to_message) {
+    const map = await one(C, 'SELECT group_msg FROM msgs WHERE user_id = ? AND user_msg = ?', user.id, m.reply_to_message.message_id);
+    if (map && map.group_msg) replyTo = map.group_msg;
+  }
+  await track(C, user.id, m.message_id, group.chat_id, null);
+  const send = async (thread) => groupSend(C, group.chat_id, 'copyMessage', {
+    chat_id: group.chat_id, from_chat_id: user.id, message_id: m.message_id, message_thread_id: thread,
+    reply_parameters: replyTo ? { message_id: replyTo, allow_sending_without_reply: true } : undefined,
+  }, 'relay', `${user.id}:${m.message_id}`);
+  let thread;
+  try {
+    thread = await ensureTopic(C, user, group);
+  } catch (e) {
+    console.log(String(e));
+    const n = await tg(C, 'sendMessage', { chat_id: user.id, text: T[langOf(user.lang)].notReady });
+    if (n.ok) await track(C, user.id, n.result.message_id);
+    return false;
+  }
+  let r = await send(thread);
+  if (!r.ok && /TOPIC_CLOSED/i.test(r.description || '')) {
+    await tg(C, 'reopenForumTopic', { chat_id: group.chat_id, message_thread_id: thread });
+    r = await send(thread);
+  } else if (!r.ok && /thread not found|TOPIC_DELETED|TOPIC_ID_INVALID/i.test(r.description || '')) {
+    await run(C, 'DELETE FROM topics WHERE user_id = ? AND district = ?', user.id, group.district);
+    thread = await ensureTopic(C, user, group);
+    r = await send(thread);
+  }
+  return r.ok;
+}
+
+// Тема покупателя в группе района: находим или создаём
+async function ensureTopic(C, user, group) {
+  const t = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, group.district);
+  if (t) return t.thread_id;
+  const order = await lastOrder(C, user.id, group.district);
+  const r = await tg(C, 'createForumTopic', { chat_id: group.chat_id, name: topicName(user, order) }, 20);
+  if (!r.ok) throw new Error(`не удалось создать тему: ${r.description}`);
+  const thread = r.result.message_thread_id;
+  const saved = await one(C, `INSERT INTO topics (user_id, district, thread_id) VALUES (?, ?, ?)
+    ON CONFLICT(user_id, district) DO UPDATE SET thread_id = topics.thread_id RETURNING thread_id`, user.id, group.district, thread);
+  if (saved.thread_id !== thread) { // одновременно создали две темы — лишнюю убираем
+    await tg(C, 'deleteForumTopic', { chat_id: group.chat_id, message_thread_id: thread });
+    return saved.thread_id;
+  }
+  await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML', text: await userCard(C, user) });
+  return thread;
+}
+
+async function userCard(C, user) {
+  const s = await one(C, `SELECT COUNT(*) AS n, MAX(created_at) AS last FROM orders WHERE user_id = ? AND status = 'done'`, user.id);
+  const nick = user.username ? `@${esc(user.username)}` : 'без ника';
+  return [
+    `👤 <b>${esc(user.name || 'Без имени')}</b> · ${nick}`,
+    `<a href="tg://user?id=${user.id}">ID ${user.id}</a> · язык: ${esc(user.lang || '—')} · с ${dateTime(C, user.first_seen || C.now).slice(0, 10)}`,
+    `Выданных заказов: ${s.n}${s.last ? ` · последний ${dateTime(C, s.last).slice(0, 10)}` : ''}`,
+    '',
+    'Пишите сюда — покупатель получит сообщение от бота, вашего имени он не увидит.',
+    'Сообщение, которое начинается с «!», покупателю не уходит — это заметка для своих.',
+  ].join('\n');
+}
+
+function topicName(user, order) {
+  const st = isBanned(user) ? '⛔' : order ? STATUS[order.status].icon : '💬';
+  const who = order && order.staff && order.status === 'taken' ? ` — ${order.staff}` : '';
+  const no = order ? `№${orderNo(order.id)} · ` : '';
+  return `${st} ${no}${userLabel(user)}${who}`.slice(0, 128);
+}
+
+const lastOrder = (C, userId, district) =>
+  one(C, 'SELECT * FROM orders WHERE user_id = ? AND district = ? ORDER BY id DESC LIMIT 1', userId, district);
+
+async function renameTopic(C, user, group) {
+  const t = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, group.district);
+  if (!t) return;
+  const order = await lastOrder(C, user.id, group.district);
+  await tg(C, 'editForumTopic', { chat_id: group.chat_id, message_thread_id: t.thread_id, name: topicName(user, order) }, 0);
+}
+
+/* ── Группа менеджеров ── */
+async function onGroup(C, m) {
+  const me = await botUser(C);
+  const cmd = command(C, m, me.username);
+  if (cmd && cmd.name === 'bind') return bindGroup(C, m, cmd.args);
+  const group = await groupByChat(C, m.chat.id);
+  if (!group) return;
+  if (cmd) {
+    if (!(await isStaff(C, m.chat.id, m))) return;
+    if (cmd.name === 'stats') return sendStats(C, m, group, cmd.args);
+    if (cmd.name === 'clients') return sendClients(C, m, group);
+    if (cmd.name === 'ban' || cmd.name === 'unban') return banFromTopic(C, m, group, cmd.name === 'ban');
+    if (cmd.name === 'help') return reply(C, m, helpText(C));
+    return;
+  }
+  const thread = m.is_topic_message ? m.message_thread_id : null;
+  if (!thread || thread === group.orders_thread) return;
+  if (m.from && m.from.is_bot && !m.sender_chat) return;
+  if (!hasContent(m)) return;
+  const topic = await one(C, 'SELECT user_id FROM topics WHERE district = ? AND thread_id = ?', group.district, thread);
+  if (!topic) return;
+  if ((m.text || m.caption || '').trimStart().startsWith('!')) return; // заметка для своих
+  if (!(await isStaff(C, m.chat.id, m))) {
+    return reply(C, m, '⛔ Отвечать покупателям могут только администраторы этой группы.');
+  }
+  const user = await getUser(C, topic.user_id);
+  if (!user) return;
+  if (isBanned(user)) return reply(C, m, '⛔ Покупатель заблокирован — сообщение не отправлено. Разблокировать: /unban');
+  let replyTo = null;
+  const rt = m.reply_to_message;
+  if (rt && rt.message_id !== thread) {
+    const map = await one(C, 'SELECT user_msg FROM msgs WHERE group_chat = ? AND group_msg = ?', m.chat.id, rt.message_id);
+    if (map) replyTo = map.user_msg;
+  }
+  const r = await tg(C, 'copyMessage', {
+    chat_id: user.id, from_chat_id: m.chat.id, message_id: m.message_id, protect_content: true,
+    reply_parameters: replyTo ? { message_id: replyTo, allow_sending_without_reply: true } : undefined,
+  });
+  if (!r.ok) {
+    if (r.error_code === 403) {
+      await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', user.id);
+      return reply(C, m, '⚠️ Не доставлено: покупатель заблокировал бота или удалил чат.');
+    }
+    return reply(C, m, `⚠️ Не доставлено: ${esc(r.description || 'ошибка Telegram')}`);
+  }
+  await track(C, user.id, r.result.message_id, m.chat.id, m.message_id);
+  await touch(C, user.id);
+  // первый ответ менеджера закрепляет новый заказ за ним
+  const order = await lastOrder(C, user.id, group.district);
+  if (order && order.status === 'new') await setStatus(C, order, 'taken', staffName(m), group, user);
+}
+
+const staffName = (x) => (x.sender_chat ? 'админ' : (x.from && (x.from.first_name || x.from.username)) || 'менеджер').slice(0, 30);
+
+async function reply(C, m, html) {
+  return tg(C, 'sendMessage', {
+    chat_id: m.chat.id, message_thread_id: m.is_topic_message ? m.message_thread_id : undefined, parse_mode: 'HTML', text: html,
+    reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true },
+  });
+}
+
+// Отвечать покупателям и нажимать кнопки могут администраторы группы и владельцы
+async function isStaff(C, chatId, x) {
+  if (x.sender_chat && x.sender_chat.id === chatId) return true; // администратор пишет анонимно от имени группы
+  const id = x.from && x.from.id;
+  if (!id) return false;
+  if (C.cfg.owners.includes(id)) return true;
+  const key = `${chatId}:${id}`;
+  const hit = memo.staff.get(key);
+  if (hit && C.now - hit.at < 5 * 60e3) return hit.ok;
+  const r = await tg(C, 'getChatMember', { chat_id: chatId, user_id: id });
+  const ok = Boolean(r.ok && ['creator', 'administrator'].includes(r.result.status));
+  memo.staff.set(key, { ok, at: C.now });
+  return ok;
+}
+
+async function bindGroup(C, m, args) {
+  if (!m.from || !C.cfg.owners.includes(m.from.id)) return;
+  const district = districtOf(C, args);
+  if (!district) return reply(C, m, `Укажите район: ${C.cfg.districts.map((d) => `<code>/bind ${esc(d)}</code>`).join(' или ')}`);
+  if (!m.chat.is_forum) return reply(C, m, '⚠️ Включите в группе «Темы»: настройки группы → Темы. Потом снова отправьте команду.');
+  const me = await botUser(C);
+  const r = await tg(C, 'getChatMember', { chat_id: m.chat.id, user_id: me.id });
+  const rights = r.ok ? r.result : {};
+  const missing = [];
+  if (rights.status !== 'administrator') missing.push('сделать бота администратором');
+  else {
+    if (!rights.can_manage_topics) missing.push('право «Управление темами»');
+    if (!rights.can_pin_messages) missing.push('право «Закреплять сообщения»');
+  }
+  if (missing.length) return reply(C, m, `⚠️ Боту нужно: ${missing.join(', ')}. Потом снова отправьте команду.`);
+  const old = await getGroup(C, district);
+  let ordersThread = old && old.chat_id === m.chat.id ? old.orders_thread : null;
+  if (!ordersThread) {
+    const t = await tg(C, 'createForumTopic', { chat_id: m.chat.id, name: '📋 Заказы', icon_color: 0xFFD67E });
+    if (!t.ok) return reply(C, m, `⚠️ Не получилось создать тему «Заказы»: ${esc(t.description)}`);
+    ordersThread = t.result.message_thread_id;
+    const h = await tg(C, 'sendMessage', { chat_id: m.chat.id, message_thread_id: ordersThread, parse_mode: 'HTML', text: helpText(C) });
+    if (h.ok) await tg(C, 'pinChatMessage', { chat_id: m.chat.id, message_id: h.result.message_id, disable_notification: true });
+  }
+  await run(C, 'DELETE FROM groups WHERE chat_id = ? AND district != ?', m.chat.id, district);
+  await run(C, 'INSERT OR REPLACE INTO groups (district, chat_id, orders_thread) VALUES (?, ?, ?)', district, m.chat.id, ordersThread);
+  if (old && old.chat_id !== m.chat.id) await run(C, 'DELETE FROM topics WHERE district = ?', district); // новая группа — темы заведутся заново
+  return reply(C, m, `✅ Группа подключена к району <b>${esc(district)}</b>. Заказы — в теме «📋 Заказы», каждый покупатель — отдельной темой.`);
+}
+
+function helpText(C) {
+  return [
+    '📋 <b>Как здесь работать</b>',
+    '',
+    '• Новые заказы приходят сюда карточками. «🙋 Беру» — заказ ваш, второй менеджер увидит, что он занят. «✅ Выдан» — заказ закрыт и идёт в статистику вкусов.',
+    '• Каждый покупатель — отдельная тема. Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет новый заказ за вами.',
+    '• Сообщение, которое начинается с «!», покупателю не уходит — заметка для своих.',
+    `• У покупателя переписка удаляется через ${C.cfg.cleanH} ч после последнего сообщения, здесь история остаётся.`,
+    `• Если заказ ${C.cfg.remindMin} минут никто не взял — бот напомнит.`,
+    '',
+    '/stats — статистика вкусов (таблица файлом)',
+    '/clients — список покупателей (файл)',
+    '/ban и /unban — в теме покупателя: заблокировать / разблокировать',
+  ].join('\n');
+}
+
+async function banFromTopic(C, m, group, ban) {
+  const topic = m.is_topic_message && await one(C, 'SELECT user_id FROM topics WHERE district = ? AND thread_id = ?', group.district, m.message_thread_id);
+  if (!topic) return reply(C, m, 'Команду нужно отправить в теме покупателя.');
+  await run(C, 'UPDATE users SET banned = ? WHERE id = ?', ban ? 1 : 0, topic.user_id);
+  const user = await getUser(C, topic.user_id);
+  await renameTopic(C, user, group);
+  return reply(C, m, ban ? '⛔ Покупатель заблокирован: его сообщения и заказы больше не принимаются.' : '✅ Покупатель разблокирован.');
+}
+
+/* ── Кнопки ── */
+async function onCallback(C, q) {
+  const data = q.data || '';
+  const answer = (t) => tg(C, 'answerCallbackQuery', { callback_query_id: q.id, text: t });
+  if (data.startsWith('d:') && q.message && q.message.chat.type === 'private') {
+    const district = districtOf(C, data.slice(2));
+    if (!district) return answer();
+    await run(C, 'UPDATE users SET district = ? WHERE id = ?', district, q.from.id);
+    const user = await getUser(C, q.from.id);
+    if (!user || isBanned(user)) return answer();
+    await tg(C, 'editMessageText', { chat_id: q.from.id, message_id: q.message.message_id, parse_mode: 'HTML', text: fill(T[langOf(user.lang)].district, { d: esc(district) }) });
+    await answer();
+    const waiting = await all(C, 'SELECT message_id FROM pending WHERE user_id = ? ORDER BY message_id', q.from.id);
+    await run(C, 'DELETE FROM pending WHERE user_id = ?', q.from.id);
+    for (const w of waiting) await relayToGroup(C, user, { message_id: w.message_id });
+    return;
+  }
+  const mo = data.match(/^o:(\d+):(take|done|cancel|reopen)$/);
+  if (!mo || !q.message) return answer();
+  const order = await one(C, 'SELECT * FROM orders WHERE id = ?', Number(mo[1]));
+  const group = order && await getGroup(C, order.district);
+  if (!order || !group || group.chat_id !== q.message.chat.id) return answer('Заказ не найден');
+  if (!(await isStaff(C, q.message.chat.id, q))) return answer('Только администраторы группы');
+  const who = staffName(q);
+  const act = mo[2];
+  const allowed = {
+    take: ['new'], done: ['new', 'taken'], cancel: ['new', 'taken'], reopen: ['done', 'cancelled'],
+  };
+  if (!allowed[act].includes(order.status)) return answer(`Заказ уже ${STATUS[order.status].label}${order.staff ? ` (${order.staff})` : ''}`);
+  if (act === 'take' && order.staff && order.staff !== who) return answer(`Уже взял(а) ${order.staff}`);
+  const next = { take: 'taken', done: 'done', cancel: 'cancelled', reopen: 'taken' }[act];
+  await setStatus(C, order, next, who, group);
+  return answer({ taken: '🙋 Заказ ваш', done: '✅ Выдан', cancelled: '❌ Отменён' }[next]);
+}
+
+async function setStatus(C, order, status, who, group, user) {
+  order.status = status;
+  if (status === 'taken' || !order.staff) order.staff = who;
+  order.updated_at = C.now;
+  await run(C, 'UPDATE orders SET status = ?, staff = ?, updated_at = ? WHERE id = ?', status, order.staff, C.now, order.id);
+  user ||= await getUser(C, order.user_id);
+  const thread = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', order.user_id, order.district);
+  const card = orderCard(C, order, user);
+  if (order.card_msg) {
+    await tg(C, 'editMessageText', { chat_id: group.chat_id, message_id: order.card_msg, parse_mode: 'HTML', text: card,
+      reply_markup: orderButtons(order, group, thread && thread.thread_id) });
+  }
+  if (order.topic_msg) {
+    await tg(C, 'editMessageText', { chat_id: group.chat_id, message_id: order.topic_msg, parse_mode: 'HTML', text: card,
+      reply_markup: orderButtons(order, group, null) });
+  }
+  const last = await lastOrder(C, order.user_id, order.district);
+  if (last && last.id === order.id) await renameTopic(C, user, group);
+}
+
+/* ── Заказы из магазина ── */
+function cleanOrder(C, o) {
+  if (!o || typeof o !== 'object') return null;
+  const district = districtOf(C, o.district);
+  if (!district || !Array.isArray(o.items) || !o.items.length || o.items.length > 60) return null;
+  const items = [];
+  for (const it of o.items) {
+    const qty = Math.round(Number(it && it.qty));
+    const price = Number(it && it.price);
+    if (!(qty >= 1 && qty <= 99) || !(price >= 0 && price < 100000)) return null;
+    items.push({ id: Number(it.id) || 0, brand: String(it.brand || '').slice(0, 60), flavor: String(it.flavor || '').slice(0, 80), qty, price });
+  }
+  const total = items.reduce((s, i) => s + i.qty * i.price, 0);
+  const saved = Math.max(0, Number(o.saved) || 0);
+  return { district, items, total, saved: saved < 100000 ? saved : 0, comment: String(o.comment || '').trim().slice(0, 500) };
+}
+
+function orderCard(C, order, user) {
+  const items = typeof order.items === 'string' ? JSON.parse(order.items) : order.items;
+  const st = STATUS[order.status];
+  const state = order.status === 'new' ? `${st.icon} ${st.label}`
+    : `${st.icon} ${st.label}${order.staff ? ` · ${esc(order.staff)}` : ''} · ${hhmm(C, order.updated_at || C.now)}`;
+  return [
+    `${st.icon} <b>Заказ №${orderNo(order.id)}</b> · ${hhmm(C, order.created_at)}`,
+    `👤 ${user.username ? `@${esc(user.username)} · ` : ''}${esc(user.name || 'Без имени')}`,
+    `📍 ${esc(order.district)}`,
+    '',
+    ...items.map((i) => `• ${esc(i.brand)} — ${esc(i.flavor)} × ${i.qty} — ${money(i.price * i.qty)}`),
+    '',
+    `💰 <b>${money(order.total)}</b>${order.saved ? ` (скидка −${money(order.saved)})` : ''} · ${items.reduce((s, i) => s + i.qty, 0)} шт.`,
+    order.comment ? `💬 «${esc(order.comment)}»` : null,
+    '',
+    `Статус: ${state}`,
+  ].filter((l) => l !== null).join('\n');
+}
+
+function topicLink(group, thread) {
+  const id = String(group.chat_id).replace(/^-100/, '');
+  return `https://t.me/c/${id}/${thread}`;
+}
+
+function orderButtons(order, group, thread) {
+  const b = (t, a) => ({ text: t, callback_data: `o:${order.id}:${a}` });
+  const rows = order.status === 'new' ? [[b('🙋 Беру', 'take'), b('✅ Выдан', 'done')], [b('❌ Отмена', 'cancel')]]
+    : order.status === 'taken' ? [[b('✅ Выдан', 'done'), b('❌ Отмена', 'cancel')]]
+      : [[b('↩️ Вернуть в работу', 'reopen')]];
+  if (thread) rows[rows.length - 1].push({ text: '💬 Открыть чат', url: topicLink(group, thread) });
+  return { inline_keyboard: rows };
+}
+
+async function apiOrder(C, body) {
+  const from = await verifyInitData(C, body.initData);
+  if (!from || !from.id) return { ok: false, error: 'auth' };
+  const o = cleanOrder(C, body.order);
+  if (!o) return { ok: false, error: 'bad' };
+  const user = await upsertUser(C, from, { district: o.district });
+  if (isBanned(user) || langBlocked(C, from.language_code)) return { ok: false, error: 'denied' };
+  const group = await getGroup(C, o.district);
+  if (!group) return { ok: false, error: 'noGroup' };
+  const recent = await one(C, 'SELECT created_at FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 1', user.id);
+  if (recent && C.now - recent.created_at < ORDER_GAP_MS) return { ok: false, error: 'tooFast' };
+
+  const ins = await one(C, `INSERT INTO orders (user_id, district, items, total, saved, comment, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?) RETURNING *`, user.id, o.district, JSON.stringify(o.items), o.total, o.saved, o.comment, C.now, C.now);
+  let thread;
+  try {
+    thread = await ensureTopic(C, user, group);
+  } catch (e) { // группа недоступна — заказ не сохраняем, магазин отправит его старым способом
+    console.log(String(e));
+    await run(C, 'DELETE FROM orders WHERE id = ?', ins.id);
+    return { ok: false, error: 'group' };
+  }
+  await C.db.batch(o.items.map((i) => C.db.prepare('INSERT INTO order_items (order_id, product_id, brand, flavor, qty, price) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(ins.id, i.id, i.brand, i.flavor, i.qty, i.price)));
+
+  const card = orderCard(C, ins, user);
+  await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
+    text: card, reply_markup: orderButtons(ins, group, thread) }, 'card', `${ins.id}:card_msg`);
+  await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML',
+    text: card, reply_markup: orderButtons(ins, group, null) }, 'card', `${ins.id}:topic_msg`);
+  await renameTopic(C, user, group);
+  const dm = await confirmOrder(C, ins, user);
+  await touch(C, user.id);
+  const me = await botUser(C);
+  return { ok: true, number: orderNo(ins.id), dm, bot: me.username || null };
+}
+
+// Подтверждение покупателю. Если он ещё не запускал бота — придёт, когда нажмёт «Start» (ссылка ?start=o№)
+async function confirmOrder(C, order, user) {
+  if (order.confirmed) return true;
+  const L = T[langOf(user.lang)];
+  const items = typeof order.items === 'string' ? JSON.parse(order.items) : order.items;
+  const r = await tg(C, 'sendMessage', {
+    chat_id: user.id, parse_mode: 'HTML', protect_content: true,
+    text: [
+      fill(L.accepted, { n: orderNo(order.id) }),
+      '',
+      ...items.map((i) => `• ${esc(i.brand)} — ${esc(i.flavor)} × ${i.qty}`),
+      '',
+      fill(L.total, { t: money(order.total) }),
+      `📍 ${esc(order.district)}`,
+      '',
+      fill(L.after, { h: C.cfg.cleanH }),
+    ].join('\n'),
+  });
+  if (!r.ok) return false;
+  await track(C, user.id, r.result.message_id);
+  await run(C, 'UPDATE orders SET confirmed = 1 WHERE id = ?', order.id);
+  return true;
+}
+
+// Магазин сообщает, кто открыл магазин и какой выбран район
+async function apiHello(C, body) {
+  const from = await verifyInitData(C, body.initData);
+  if (!from || !from.id) return { ok: false, error: 'auth' };
+  await upsertUser(C, from, { district: body.district });
+  const me = await botUser(C);
+  return { ok: true, bot: me.username || null };
+}
+
+/* ── Статистика ── */
+async function sendStats(C, m, group, args) {
+  const allDistricts = /^(all|все|всё)$/i.test(args) && C.cfg.owners.includes(m.from && m.from.id);
+  const where = allDistricts ? '' : 'AND o.district = ?';
+  const bind = allDistricts ? [] : [group.district];
+  const d7 = C.now - 7 * 86400e3; const d30 = C.now - 30 * 86400e3;
+  const rows = await all(C, `SELECT i.brand, i.flavor,
+      SUM(CASE WHEN o.updated_at >= ${d7} THEN i.qty ELSE 0 END) AS q7,
+      SUM(CASE WHEN o.updated_at >= ${d30} THEN i.qty ELSE 0 END) AS q30,
+      SUM(i.qty) AS qall,
+      COUNT(DISTINCT CASE WHEN o.updated_at >= ${d30} THEN o.id END) AS n30,
+      COUNT(DISTINCT o.user_id) AS buyers,
+      SUM(i.qty * i.price) AS revenue,
+      MAX(o.updated_at) AS last
+    FROM order_items i JOIN orders o ON o.id = i.order_id
+    WHERE o.status = 'done' ${where}
+    GROUP BY i.brand, i.flavor ORDER BY q30 DESC, q7 DESC, qall DESC`, ...bind);
+  const tot = await one(C, `SELECT
+      COUNT(CASE WHEN o.updated_at >= ${d7} THEN 1 END) AS n7, SUM(CASE WHEN o.updated_at >= ${d7} THEN o.total ELSE 0 END) AS s7,
+      COUNT(CASE WHEN o.updated_at >= ${d30} THEN 1 END) AS n30, SUM(CASE WHEN o.updated_at >= ${d30} THEN o.total ELSE 0 END) AS s30
+    FROM orders o WHERE o.status = 'done' ${where}`, ...bind);
+  const title = allDistricts ? 'все районы' : group.district;
+  const q = (n) => Number(n || 0);
+  const ago = (ms) => {
+    const h = (C.now - ms) / 3600e3;
+    return h < 1 ? 'меньше часа назад' : h < 48 ? `${Math.round(h)} ч назад` : `${Math.round(h / 24)} дн назад`;
+  };
+  const lines = [
+    `📊 <b>Вкусы · ${esc(title)}</b> (только выданные заказы)`,
+    `7 дней: ${q(tot.n7)} заказов · ${money(q(tot.s7))}`,
+    `30 дней: ${q(tot.n30)} заказов · ${money(q(tot.s30))}`,
+    '',
+  ];
+  if (!rows.length) lines.push('Пока нет выданных заказов.');
+  rows.slice(0, 15).forEach((r, i) => {
+    const every = q(r.n30) ? ` · раз в ${(30 / q(r.n30)).toFixed(1).replace('.', ',')} дн` : '';
+    lines.push(`${i + 1}. ${esc(r.brand)} — ${esc(r.flavor)}: <b>${q(r.q30)}</b> шт за 30 дн (7 дн: ${q(r.q7)})${every} · ${ago(r.last)}`);
+  });
+  if (rows.length > 15) lines.push(`…и ещё ${rows.length - 15} — в файле`);
+  await reply(C, m, lines.join('\n'));
+  if (!rows.length) return;
+  const csv = toCsv([
+    ['Бренд', 'Вкус', 'Шт за 7 дней', 'Шт за 30 дней', 'Шт всего', 'Заказов за 30 дней', 'Покупка раз в N дней', 'Покупателей', 'Выручка, zł', 'Последняя продажа'],
+    ...rows.map((r) => [r.brand, r.flavor, q(r.q7), q(r.q30), q(r.qall), q(r.n30),
+      q(r.n30) ? (30 / q(r.n30)).toFixed(1).replace('.', ',') : '', q(r.buyers), Math.round(q(r.revenue)), dateTime(C, r.last)]),
+  ]);
+  await tgFile(C, 'sendDocument', { chat_id: m.chat.id, message_thread_id: m.is_topic_message ? m.message_thread_id : undefined },
+    { field: 'document', name: `vkusy_${fileSafe(title)}_${new Date(C.now).toISOString().slice(0, 10)}.csv`, type: 'text/csv', content: csv });
+}
+
+async function sendClients(C, m, group) {
+  const rows = await all(C, `SELECT u.*, COUNT(o.id) AS orders, SUM(o.total) AS spent, MAX(o.updated_at) AS last_order
+    FROM users u JOIN topics t ON t.user_id = u.id AND t.district = ?
+    LEFT JOIN orders o ON o.user_id = u.id AND o.status = 'done' AND o.district = ?
+    GROUP BY u.id ORDER BY last_order DESC, u.last_seen DESC`, group.district, group.district);
+  if (!rows.length) return reply(C, m, 'Пока нет покупателей.');
+  const csv = toCsv([
+    ['ID', 'Ник', 'Имя', 'Язык', 'Выданных заказов', 'Сумма, zł', 'Последний заказ', 'Первый вход', 'Последний вход', 'Статус'],
+    ...rows.map((u) => [u.id, u.username ? `@${u.username}` : '', u.name, u.lang, u.orders, Math.round(u.spent || 0),
+      u.last_order ? dateTime(C, u.last_order) : '', dateTime(C, u.first_seen), dateTime(C, u.last_seen),
+      isBanned(u) ? 'заблокирован' : u.blocked ? 'заблокировал бота' : 'активен']),
+  ]);
+  await tgFile(C, 'sendDocument', { chat_id: m.chat.id, message_thread_id: m.is_topic_message ? m.message_thread_id : undefined,
+    caption: `👥 Покупатели · ${group.district}: ${rows.length}` },
+  { field: 'document', name: `pokupateli_${fileSafe(group.district)}.csv`, type: 'text/csv', content: csv });
+}
+
+function toCsv(rows) {
+  const cell = (v) => {
+    let s = String(v ?? '');
+    if (/^[=+\-@]/.test(s)) s = `'${s}`; // чтобы таблица не приняла текст за формулу
+    return /[";\n,]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return toCsv.bom + rows.map((r) => r.map(cell).join(';')).join('\r\n');
+}
+toCsv.bom = '﻿';
+const fileSafe = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l').replace(/[^\w-]+/g, '_').toLowerCase();
+
+/* ── По расписанию (каждые 10 минут) ───────────────────────────────────── */
+// Удаляем переписку у покупателей, которые молчат дольше CLEAN_HOURS
+async function cleanChats(C) {
+  const idle = C.now - C.cfg.cleanH * 3600e3;
+  const hard = C.now - HARD_DELETE_H * 3600e3;
+  const dead = C.now - DEAD_H * 3600e3;
+  const rows = await all(C, `SELECT m.user_id, m.user_msg FROM msgs m
+    WHERE m.at > ? AND (m.at < ? OR m.user_id IN (SELECT id FROM users WHERE last_activity < ?))
+      AND m.user_id IN (SELECT DISTINCT m2.user_id FROM msgs m2 JOIN users u ON u.id = m2.user_id
+        WHERE m2.at > ? AND (m2.at < ? OR u.last_activity < ?) LIMIT 25)
+    ORDER BY m.user_id, m.user_msg LIMIT 2000`, dead, hard, idle, dead, hard, idle);
+  const byUser = new Map();
+  for (const r of rows) {
+    if (!byUser.has(r.user_id)) byUser.set(r.user_id, []);
+    byUser.get(r.user_id).push(r.user_msg);
+  }
+  for (const [userId, ids] of byUser) {
+    for (let i = 0; i < ids.length; i += 100) {
+      const r = await tg(C, 'deleteMessages', { chat_id: userId, message_ids: ids.slice(i, i + 100) });
+      if (!r.ok && r.error_code === 403) await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', userId);
+    }
+  }
+  if (byUser.size) {
+    const stmts = [];
+    for (const [userId, ids] of byUser) {
+      stmts.push(C.db.prepare(`DELETE FROM msgs WHERE user_id = ? AND user_msg IN (${ids.map(() => '?').join(',')})`).bind(userId, ...ids));
+    }
+    stmts.push(C.db.prepare(`DELETE FROM pending WHERE user_id IN (${[...byUser.keys()].map(() => '?').join(',')})`).bind(...byUser.keys()));
+    await C.db.batch(stmts);
+  }
+  await run(C, 'DELETE FROM msgs WHERE at < ?', dead);
+}
+
+// Напоминание: новый заказ никто не взял
+async function remindOrders(C) {
+  const rows = await all(C, `SELECT o.*, g.chat_id, g.orders_thread FROM orders o JOIN groups g ON g.district = o.district
+    WHERE o.status = 'new' AND o.reminded = 0 AND o.created_at < ? LIMIT 10`, C.now - C.cfg.remindMin * 60e3);
+  for (const o of rows) {
+    await groupSend(C, o.chat_id, 'sendMessage', {
+      chat_id: o.chat_id, message_thread_id: o.orders_thread, parse_mode: 'HTML',
+      text: `⏰ Заказ <b>№${orderNo(o.id)}</b> ждёт уже ${Math.round((C.now - o.created_at) / 60e3)} мин — никто не взял.`,
+      reply_parameters: o.card_msg ? { message_id: o.card_msg, allow_sending_without_reply: true } : undefined,
+    });
+    await run(C, 'UPDATE orders SET reminded = 1 WHERE id = ?', o.id);
+  }
+}
+
+// Сторож: если вебхук бота кто-то переключил на свой сервер — возвращаем и пишем владельцам
+async function watchWebhook(C) {
+  const want = await getMeta(C, 'webhook_url');
+  if (!want) return;
+  const r = await tg(C, 'getWebhookInfo');
+  if (!r.ok || r.result.url === want) return;
+  await setWebhook(C, want);
+  const text = `⚠️ HORN HUB: бот был подключён к чужому адресу (${esc(r.result.url || 'пусто')}). Я вернул его обратно.\n\n`
+    + 'Похоже, токен бота у посторонних — смените его: @BotFather → /mybots → бот → API Token → Revoke. '
+    + 'Новый вставьте в Cloudflare (секрет BOT_TOKEN) и в свойства скрипта Google-таблицы (BOT_TOKEN), '
+    + `затем откройте ${want.replace(/\/tg$/, '/setup')}`;
+  for (const id of C.cfg.owners) await tg(C, 'sendMessage', { chat_id: id, text });
+}
+
+/* ── Первый запуск ─────────────────────────────────────────────────────── */
+function setWebhook(C, url) {
+  return webhookSecret(C).then((secret) => tg(C, 'setWebhook', {
+    url, secret_token: secret, allowed_updates: ['message', 'callback_query', 'my_chat_member'], max_connections: 20,
+  }));
+}
+
+async function setup(C, url) {
+  const me = await tg(C, 'getMe');
+  if (!me.ok) return `Токен не работает: ${me.description}. Проверьте BOT_TOKEN.`;
+  memo.botUser = me.result;
+  const r = await setWebhook(C, url);
+  if (!r.ok) return `Не удалось подключить вебхук: ${r.description}`;
+  await setMeta(C, 'webhook_url', url);
+  await tg(C, 'setMyCommands', { commands: [{ command: 'start', description: 'Магазин и чат с менеджером' }], scope: { type: 'all_private_chats' } });
+  await tg(C, 'setMyCommands', {
+    scope: { type: 'all_chat_administrators' },
+    commands: [
+      { command: 'stats', description: 'Статистика вкусов' },
+      { command: 'clients', description: 'Список покупателей (файл)' },
+      { command: 'ban', description: 'Заблокировать покупателя (в его теме)' },
+      { command: 'unban', description: 'Разблокировать покупателя' },
+      { command: 'help', description: 'Как здесь работать' },
+    ],
+  });
+  const groups = await all(C, 'SELECT district FROM groups');
+  const bound = groups.map((g) => g.district);
+  const left = C.cfg.districts.filter((d) => !bound.includes(d));
+  // представляемся таблице: её сторож запомнит этот сервер и не будет считать его чужим
+  let sheet = '';
+  if (C.env.SHEET_HOOK) {
+    const out = await sheetPost(C, '', '').catch(() => ({}));
+    sheet = out.access === 'ok' ? 'Google-таблица знает этот сервер — сторож не поднимет ложную тревогу.'
+      : '⚠️ Google-таблица не ответила как надо: обновите в ней скрипт bot/hornhub-bot.gs (новая версия развертывания) и откройте эту страницу ещё раз.';
+  }
+  return [
+    `✅ Бот @${me.result.username} подключён к этому серверу.`,
+    sheet,
+    bound.length ? `Подключены группы районов: ${bound.join(', ')}.` : 'Группы районов ещё не подключены.',
+    left.length ? `Осталось подключить: ${left.join(', ')} — в группе района отправьте /bind ${left[0]}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+/* ── Google-таблица: список подписчиков и блокировки ───────────────────── */
+// Подписываем запрос токеном бота — таблица проверяет подпись тем же токеном.
+// Пустой userJson — сервер только сообщает таблице свой адрес (при установке).
+async function sheetPost(C, userJson, lastMessage) {
+  const ts = String(Math.floor(C.now / 1000));
+  const body = { type: 'botUser', user: userJson, lastMessage, ts, webhook: await getMeta(C, 'webhook_url') || '' };
+  body.sig = hex(await hmac(C.env.BOT_TOKEN, `${ts}\n${userJson}\n${lastMessage}\n${body.webhook}`));
+  const res = await fetch(C.env.SHEET_HOOK, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(body), redirect: 'follow' });
+  return res.json().catch(() => ({}));
+}
+
+// Не чаще раза в минуту на человека. Ответ «blocked» — человек заблокирован в таблице.
+function syncSheet(C, from, lastMessage, user) {
+  const hook = C.env.SHEET_HOOK;
+  if (!hook || (user && C.now - (user.sheet_at || 0) < 60e3)) return;
+  const job = (async () => {
+    await run(C, 'UPDATE users SET sheet_at = ? WHERE id = ?', C.now, from.id);
+    const out = await sheetPost(C, JSON.stringify({
+      id: from.id, username: from.username || '', first_name: from.first_name || '', last_name: from.last_name || '',
+      language_code: from.language_code || '',
+    }), lastMessage || '');
+    if (out.access === 'blocked' || out.access === 'ok') {
+      await run(C, 'UPDATE users SET sheet_banned = ? WHERE id = ?', out.access === 'blocked' ? 1 : 0, from.id);
+    }
+  })().catch((e) => console.log('таблица', String(e)));
+  if (C.ctx && C.ctx.waitUntil) C.ctx.waitUntil(job);
+}

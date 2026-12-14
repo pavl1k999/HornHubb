@@ -1,0 +1,22 @@
+# Сервер бота HORN HUB на Cloudflare Workers (бесплатный план).
+# Установка — README.md в этой папке. Токен бота сюда НЕ пишется: он хранится в Cloudflare как секрет BOT_TOKEN.
+name = "hornhub-bot"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+
+# Раз в минуту: очередь сообщений в группы, чистка чатов покупателей, напоминания о заказах, сторож вебхука
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hornhub-bot"
+database_id = "00000000-0000-0000-0000-000000000000" # заполняется при создании базы
+
+[vars]
+OWNER_IDS = "1271298179"
+SHOP_URL = "https://pavl1k999.github.io/HornHubb/"
+SHEET_HOOK = "https://script.google.com/macros/s/AKfycbyJ76zkKy6f6FXxMT182EfZ-lCA6_LqeRbd3XHvB83hjl9bWU33NW8RzR-aeY8RD-hpRg/exec"
+DISTRICTS = "Bemowo,Ożarów"
+CLEAN_HOURS = "24"
+REMIND_MIN = "10"

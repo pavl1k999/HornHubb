@@ -32,6 +32,12 @@ const SHEET_URL = '';
 // Нужен, чтобы при спаме от имени бота удалить его у всех и делать свои рассылки.
 const SUBSCRIBERS_URL = 'https://script.google.com/macros/s/AKfycbyJ76zkKy6f6FXxMT182EfZ-lCA6_LqeRbd3XHvB83hjl9bWU33NW8RzR-aeY8RD-hpRg/exec';
 
+// Адрес сервера бота поддержки (bot-server/README.md), например 'https://hornhub-bot.имя.workers.dev'.
+// Пока пусто — заказ, как раньше, уходит текстом в личку @gystds. Когда заполнено — заказ и
+// «Написать консультанту» идут через бота в группу менеджеров выбранного района.
+// Если сервер не ответил или группа района ещё не подключена — заказ сам уйдёт старым способом.
+const BOT_API = '';
+
 // Районы Варшавы. Окно выбора района показывается при первом входе, дальше район
 // запоминается. От района зависят цены (см. sale в CATALOG), район попадает в текст заказа.
 // Новый район — просто допишите название в список.
@@ -278,6 +284,11 @@ const I18N = {
     step2: 'Текст заказа уже скопирован. Если он не подставился сам — просто вставьте его в сообщение.',
     sendTelegram: 'Отправить в Telegram', copy: 'Скопировать текст', copied: 'Заказ скопирован ✅',
     copyFailed: 'Не удалось скопировать — выделите текст вручную',
+    step1Bot: 'Нажмите «Отправить заказ» — его сразу получит менеджер вашего района.',
+    step2Bot: 'Ответ придёт в чат с ботом. Переписка там очищается через 24 часа после последнего сообщения.',
+    sendBot: 'Отправить заказ', sending: 'Отправляем…', orderSent: 'Заказ №{n} отправлен ✅',
+    orderTooFast: 'Заказ уже отправлен — подождите немного', orderDenied: 'Не удалось отправить заказ',
+    orderFallback: 'Бот недоступен — отправляем заказ консультанту напрямую',
     client: 'Клиент', pcs: 'шт.', moreFlavors: 'Другие вкусы {brand}',
     soldOutGroup: 'Нет в наличии', maxQty: 'Максимум {n} шт.',
     ageNote: '18+ · Продукция содержит никотин и предназначена только для совершеннолетних.',
@@ -320,6 +331,11 @@ const I18N = {
     step2: 'Текст замовлення вже скопійовано. Якщо він не підставився сам — просто вставте його в повідомлення.',
     sendTelegram: 'Надіслати в Telegram', copy: 'Скопіювати текст', copied: 'Замовлення скопійовано ✅',
     copyFailed: 'Не вдалося скопіювати — виділіть текст вручну',
+    step1Bot: 'Натисніть «Надіслати замовлення» — його одразу отримає менеджер вашого району.',
+    step2Bot: 'Відповідь прийде в чат з ботом. Листування там очищується через 24 години після останнього повідомлення.',
+    sendBot: 'Надіслати замовлення', sending: 'Надсилаємо…', orderSent: 'Замовлення №{n} надіслано ✅',
+    orderTooFast: 'Замовлення вже надіслано — зачекайте трохи', orderDenied: 'Не вдалося надіслати замовлення',
+    orderFallback: 'Бот недоступний — надсилаємо замовлення консультанту напряму',
     client: 'Клієнт', pcs: 'шт.', moreFlavors: 'Інші смаки {brand}',
     soldOutGroup: 'Немає в наявності', maxQty: 'Максимум {n} шт.',
     ageNote: '18+ · Продукція містить нікотин і призначена лише для повнолітніх.',
@@ -362,6 +378,11 @@ const I18N = {
     step2: 'The order text is already copied. If it isn’t filled in automatically, just paste it into the message.',
     sendTelegram: 'Send via Telegram', copy: 'Copy text', copied: 'Order copied ✅',
     copyFailed: 'Couldn’t copy — please select the text manually',
+    step1Bot: 'Tap “Send order” — the manager of your district gets it right away.',
+    step2Bot: 'The reply comes to the chat with the bot. That chat is cleared 24 hours after the last message.',
+    sendBot: 'Send order', sending: 'Sending…', orderSent: 'Order #{n} sent ✅',
+    orderTooFast: 'Order already sent — please wait a moment', orderDenied: 'Couldn’t send the order',
+    orderFallback: 'The bot is unavailable — sending the order to the consultant directly',
     client: 'Customer', pcs: 'pcs', moreFlavors: 'More {brand} flavors',
     soldOutGroup: 'Out of stock', maxQty: 'Max {n} pcs',
     ageNote: '18+ · Products contain nicotine and are intended for adults only.',
@@ -791,6 +812,7 @@ const ui = {
   overlay: null,   // 'drawer' | 'sheet' | 'order'
   sheetId: null,
   order: null,
+  sending: false,  // заказ уходит на сервер бота
   shopScroll: 0,
 };
 
@@ -1798,7 +1820,9 @@ function toggleFavorite(id) {
 }
 
 /* ── Оформление заказа ────────────────────────────────── */
-function buildOrder(existingId) {
+// manual — заказ уходит текстом в личку консультанта, тогда номер придумываем сами;
+// через бота номер выдаёт сервер, а здесь только превью
+function buildOrder(existingId, manual = !botMode()) {
   const id = existingId || String(Date.now()).slice(-6);
   const items = cart.map((i) => ({ ...i, p: productById.get(i.id) })).filter((i) => !i.p.outOfStock);
   const { count, total, saved } = cartTotals();
@@ -1809,7 +1833,7 @@ function buildOrder(existingId) {
   const totalLine = `💰 ${t('total')}: ${money(total)}${state.currency !== 'PLN' ? ` (${money(total, 'PLN')})` : ''}`;
 
   const lines = [
-    `🧾 ${t('orderNo')} #${id}`,
+    manual ? `🧾 ${t('orderNo')} #${id}` : `🧾 ${t('orderNo')}`,
     `📅 ${date}`,
     client ? `👤 ${t('client')}: ${client}` : null,
     `📍 ${t('district')}: ${state.district}`,
@@ -1823,7 +1847,7 @@ function buildOrder(existingId) {
   ].filter((l) => l !== null);
 
   ui.order = { id, text: lines.join('\n') };
-  els.orderMeta.textContent = `#${id} · ${state.district} · ${itemsText(count)} · ${money(total)}`;
+  els.orderMeta.textContent = `${manual ? `#${id} · ` : ''}${state.district} · ${itemsText(count)} · ${money(total)}`;
   els.orderText.value = ui.order.text;
   return ui.order;
 }
@@ -1871,11 +1895,114 @@ function copyOrder() {
 }
 
 function sendOrder() {
+  if (botMode()) sendOrderToBot();
+  else sendOrderManually();
+}
+
+function sendOrderManually(note) {
   const text = ui.order.text;
   // копируем и сразу открываем чат — в рамках одного нажатия, иначе браузер заблокирует окно
-  copyText(text).then((ok) => showToast(t(ok ? 'copied' : 'copyFailed')));
+  copyText(text).then((ok) => showToast(note || t(ok ? 'copied' : 'copyFailed')));
   haptic.success();
   openTelegramLink(`${ADMIN_URL}?text=${encodeURIComponent(text)}`);
+}
+
+/* ── Бот поддержки (bot-server) ───────────────────────── */
+// Только внутри Telegram: сервер узнаёт покупателя по подписи Telegram (initData)
+function botMode() {
+  return Boolean(BOT_API) && isTg;
+}
+
+function botApi(path, body, timeout) {
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeout) : 0;
+  // text/plain — без лишнего предварительного запроса CORS
+  return fetch(`${BOT_API.replace(/\/+$/, '')}/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ initData: tg.initData, ...body }),
+    signal: ctrl?.signal,
+  }).then((r) => r.json()).finally(() => clearTimeout(timer));
+}
+
+// Имя бота сервер присылает сам — в магазине его вписывать не нужно
+function rememberBot(name) {
+  if (/^[A-Za-z0-9_]{4,32}$/.test(name || '')) storage.set('botName', name);
+}
+function botName() {
+  const name = storage.get('botName');
+  return /^[A-Za-z0-9_]{4,32}$/.test(name || '') ? name : '';
+}
+
+// Сообщаем боту район покупателя: тогда сообщения «Написать консультанту» сразу попадут
+// менеджерам нужного района, без вопроса «какой у вас район»
+function helloBot() {
+  if (!botMode() || !state.district) return;
+  botApi('hello', { district: state.district }, 10000)
+    .then((r) => { if (r?.ok) rememberBot(r.bot); })
+    .catch(() => {});
+}
+
+function contactManager() {
+  const bot = botMode() && botName();
+  openTelegramLink(bot ? `https://t.me/${bot}` : ADMIN_URL);
+}
+
+function setSending(on) {
+  ui.sending = on;
+  const btn = els.order.querySelector('[data-action="send-order"]');
+  btn.disabled = on;
+  btn.querySelector('span').textContent = t(on ? 'sending' : 'sendBot');
+}
+
+async function sendOrderToBot() {
+  if (ui.sending) return;
+  const items = cart.map((i) => ({ ...i, p: productById.get(i.id) })).filter((i) => i.p && !i.p.outOfStock);
+  if (!items.length) { showToast(t('emptyCart')); return; }
+  const order = {
+    district: state.district,
+    items: items.map((i) => ({ id: i.id, brand: i.p.brandTitle, flavor: i.p.flavor, qty: i.qty, price: i.p.sale })),
+    saved: cartTotals().saved,
+    comment: els.comment.value.trim(),
+  };
+  haptic.tap();
+  setSending(true);
+  let res = null;
+  try { res = await botApi('order', { order }, 20000); } catch {}
+  setSending(false);
+
+  if (res?.ok) {
+    haptic.success();
+    rememberBot(res.bot);
+    cart = [];
+    saveCart();
+    els.comment.value = '';
+    closeOverlay();
+    showView('shop');
+    renderAll();
+    showToast(t('orderSent', { n: res.number }));
+    // открываем чат с ботом; если покупатель ещё не запускал бота, подтверждение придёт после «Start»
+    const bot = res.bot || botName();
+    if (bot) openTelegramLink(`https://t.me/${bot}${res.dm ? '' : `?start=o${res.number}`}`);
+    return;
+  }
+  if (res?.error === 'tooFast' || res?.error === 'denied') {
+    haptic.warn();
+    showToast(t(res.error === 'tooFast' ? 'orderTooFast' : 'orderDenied'));
+    return;
+  }
+  // сервер не ответил или группа района не подключена — заказ уходит старым способом
+  buildOrder(ui.order?.id, true);
+  sendOrderManually(t('orderFallback'));
+}
+
+// В режиме бота меняем подсказки в окне заказа; копировать текст там не нужно
+function prepareBotMode() {
+  const steps = els.order.querySelectorAll('.order-steps [data-i18n]');
+  steps[0].dataset.i18n = 'step1Bot';
+  steps[1].dataset.i18n = 'step2Bot';
+  els.order.querySelector('[data-action="send-order"] span').dataset.i18n = 'sendBot';
+  els.order.querySelector('[data-action="copy-order"]').hidden = true;
 }
 
 /* ── Район доставки ───────────────────────────────────── */
@@ -1942,6 +2069,7 @@ function setDistrict(district) {
   if (ui.overlay === 'gate') closeOverlay();
   if (prev !== district) {
     renderAll(); // цены зависят от района
+    helloBot();
     if (prev) showToast(t('districtChanged', { d: district }));
   } else {
     syncDistricts();
@@ -2060,7 +2188,7 @@ const actions = {
   checkout: () => checkout(),
   'copy-order': () => copyOrder(),
   'send-order': () => sendOrder(),
-  contact: () => openTelegramLink(ADMIN_URL),
+  contact: () => contactManager(),
   'clear-cart': () => clearCart(),
   district: (id, el) => setDistrict(el.dataset.value),
 };
@@ -2114,6 +2242,7 @@ window.addEventListener('storage', (e) => {
 /* ── Старт ────────────────────────────────────────────── */
 function startShop() {
   safely(initTelegram);
+  if (botMode()) safely(prepareBotMode);
   renderAll();
   safely(mountHeroGlobe);
   safely(() => mountBf(document.querySelector('#shopView .bf-hero')));
@@ -2124,6 +2253,7 @@ function startShop() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Date.now() - catalogInfo.checkedAt > 2 * 60 * 1000) refreshFromSheet();
   });
+  if (state.district) helloBot();
   // Окно выбора района — только если район ещё не выбран (обычно при первом входе)
   if (!state.district) {
     loadDistrictFromCloud((saved) => {
@@ -2132,6 +2262,7 @@ function startShop() {
         state.district = saved;
         storage.set('district', saved);
         renderAll();
+        helloBot();
       } else {
         safely(openDistrictGate);
       }
