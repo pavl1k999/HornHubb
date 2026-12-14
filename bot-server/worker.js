@@ -558,8 +558,8 @@ async function relayToGroup(C, user, m) {
   if (!r.ok && /TOPIC_CLOSED/i.test(r.description || '')) {
     await tg(C, 'reopenForumTopic', { chat_id: group.chat_id, message_thread_id: thread });
     r = await send(thread);
-  } else if (!r.ok && /thread not found|TOPIC_DELETED|TOPIC_ID_INVALID/i.test(r.description || '')) {
-    await run(C, 'DELETE FROM topics WHERE user_id = ? AND district = ?', user.id, group.district);
+  } else if (!r.ok && TOPIC_GONE.test(r.description || '')) {
+    await forgetTopic(C, user.id, group.district, thread);
     thread = await ensureTopic(C, user, group);
     r = await send(thread);
   }
@@ -616,11 +616,29 @@ function topicName(user, order) {
 const lastOrder = (C, userId, district) =>
   one(C, 'SELECT * FROM orders WHERE user_id = ? AND district = ? ORDER BY id DESC LIMIT 1', userId, district);
 
+// Telegram так отвечает про тему, которую удалили в группе
+const TOPIC_GONE = /thread not found|TOPIC_DELETED|TOPIC_ID_INVALID/i;
+
+// Тему покупателя удалили руками: забываем её и карточки в ней. Новая появится, когда покупатель напишет.
+async function forgetTopic(C, userId, district, thread) {
+  await C.db.batch([
+    C.db.prepare('DELETE FROM topics WHERE user_id = ? AND district = ? AND thread_id = ?').bind(userId, district, thread),
+    C.db.prepare('UPDATE orders SET topic_msg = NULL WHERE user_id = ? AND district = ?').bind(userId, district),
+  ]);
+}
+
+// Название темы — по последнему заказу покупателя. Заодно проверяем, жива ли тема (её могли удалить в группе):
+// возвращает номер темы или null — тогда ссылку «💬 Открыть чат» не показываем.
 async function renameTopic(C, user, group) {
   const t = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, group.district);
-  if (!t) return;
+  if (!t) return null;
   const order = await lastOrder(C, user.id, group.district);
-  await tg(C, 'editForumTopic', { chat_id: group.chat_id, message_thread_id: t.thread_id, name: topicName(user, order) }, 0);
+  const r = await tg(C, 'editForumTopic', { chat_id: group.chat_id, message_thread_id: t.thread_id, name: topicName(user, order) }, 0);
+  if (!r.ok && TOPIC_GONE.test(r.description || '')) {
+    await forgetTopic(C, user.id, group.district, t.thread_id);
+    return null;
+  }
+  return t.thread_id; // «TOPIC_NOT_MODIFIED» — название то же, тема на месте
 }
 
 /* ── Группа менеджеров ── */
@@ -737,7 +755,7 @@ function helpText(C) {
     '📋 <b>Как здесь работать</b>',
     '',
     '• Новые заказы приходят сюда карточками. «🙋 Беру» — заказ ваш, второй менеджер увидит, что он занят. После этого появляются «✅ Выдан» (заказ закрыт и идёт в статистику вкусов) и «❌ Отмена».',
-    `• После «🙋 Беру» бот сам пишет покупателю, что заказ взят, и спрашивает: где забрать, во сколько и как оплатит. Если у покупателя уже есть заказ в работе — второй раз не спрашивает.${C.cfg.answerMin ? ` Не ответил за ${dur(C.cfg.answerMin)} — бот напомнит ему (там же кнопка «Отменить заказ») и сообщит сюда.` : ''}`,
+    `• После «🙋 Беру» бот сам пишет покупателю, что заказ взят, и спрашивает: где забрать, во сколько и как оплатит.${C.cfg.answerMin ? ` Не ответил за ${dur(C.cfg.answerMin)} — бот напомнит ему (там же кнопка «Отменить заказ») и сообщит сюда.` : ''}`,
     '• Каждый покупатель — отдельная тема. Она появляется, когда покупатель напишет (например, ответит на вопросы бота). Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет за вами новые заказы покупателя (тогда бот вопросов не задаёт).',
     '• Сообщение, которое начинается с «!», покупателю не уходит — заметка для своих.',
     '• «✅ Выдан» сразу удаляет переписку у покупателя (если других открытых заказов у него нет). Пока заказ не выдан — переписка остаётся.',
@@ -864,18 +882,16 @@ async function setStatus(C, order, status, staff, group, user) {
   if (!r.meta || !r.meta.changes) return null;
   Object.assign(order, { status, staff, updated_at: C.now });
   user ||= await getUser(C, order.user_id);
-  const thread = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', order.user_id, order.district);
+  const thread = await renameTopic(C, user, group); // название темы — по статусу; удалённую тему бот забывает
   const card = orderCard(C, order, user);
   if (order.card_msg) {
     await tg(C, 'editMessageText', { chat_id: group.chat_id, message_id: order.card_msg, parse_mode: 'HTML', text: card,
-      reply_markup: orderButtons(order, group, thread && thread.thread_id) });
+      reply_markup: orderButtons(order, group, thread) });
   }
-  if (order.topic_msg) {
+  if (order.topic_msg && thread) {
     await tg(C, 'editMessageText', { chat_id: group.chat_id, message_id: order.topic_msg, parse_mode: 'HTML', text: card,
       reply_markup: orderButtons(order, group, null) });
   }
-  const last = await lastOrder(C, order.user_id, order.district);
-  if (last && last.id === order.id) await renameTopic(C, user, group);
   if (status !== 'done') return { wiped: false };
   const open = await one(C, `SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN ('new', 'taken')`, order.user_id);
   if (open.n) return { wiped: false }; // у покупателя есть другой невыданный заказ — переписка ещё нужна
@@ -885,23 +901,18 @@ async function setStatus(C, order, status, staff, group, user) {
 
 // «🙋 Беру»: бот сам пишет покупателю, что заказ взят, и спрашивает, где и когда забрать и как оплатит —
 // чтобы не тянуть переписку. В теме покупателя остаётся заметка (если темы ещё нет — появится вместе с ней).
-// Бот ничего не пишет, если менеджер сначала ответил сам (первый ответ тоже берёт заказ) или у покупателя
-// уже есть заказ в работе — разговор и так идёт, второй раз те же вопросы ни к чему.
+// Если менеджер сначала ответил сам (первый ответ тоже берёт заказ), бот ничего не пишет.
 const ASK_NOTE = '🤖 Бот написал покупателю, что заказ взят в работу, и спросил: где забрать, во сколько и как оплатит.';
 
 // Что видит менеджер после «🙋 Беру»
 const TAKE_NOTE = {
   asked: 'Бот спросил покупателя: где, когда, как оплатит',
-  busy: 'У покупателя уже есть заказ в работе — второй раз бот не спрашивает',
   banned: 'Покупатель заблокирован — бот ему не пишет',
   blocked: '⚠️ Покупатель заблокировал бота — вопросы не доставлены',
   failed: '⚠️ Вопросы покупателю не доставлены',
 };
 
 async function askBuyer(C, order, group) {
-  const other = await one(C, `SELECT id FROM orders WHERE user_id = ? AND district = ? AND status = 'taken' AND id != ? LIMIT 1`,
-    order.user_id, order.district, order.id);
-  if (other) return 'busy';
   const user = await getUser(C, order.user_id);
   const sent = await tellBuyer(C, user, { text: fill(T[langOf(user && user.lang)].taken, { n: orderNo(order.id) }) }, group.chat_id);
   if (!sent.id) return sent.why;
@@ -1005,22 +1016,23 @@ async function apiOrder(C, body) {
   const ins = await one(C, `INSERT INTO orders (user_id, district, items, total, saved, comment, status, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?) RETURNING *`, user.id, o.district, JSON.stringify(o.items), o.total, o.saved, o.comment, C.now, C.now);
   // Новую тему заказ не создаёт: она появится, когда покупатель напишет (ответит на вопросы бота).
-  // Если тема у покупателя уже есть — карточка идёт и туда.
-  const topic = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, group.district);
+  // Если тема у покупателя уже есть — она получает название нового заказа и его карточку
+  // (а если тему удалили в группе, бот её забывает: ссылки «💬 Открыть чат» не будет).
+  const thread = await renameTopic(C, user, group);
   const card = orderCard(C, ins, user);
   const sent = await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
-    text: card, reply_markup: orderButtons(ins, group, topic && topic.thread_id) }, 'card', `${ins.id}:card_msg`);
+    text: card, reply_markup: orderButtons(ins, group, thread) }, 'card', `${ins.id}:card_msg`);
   if (!sent.ok) { // группа недоступна — заказ не сохраняем, магазин отправит его старым способом
     console.log(`заказ не доставлен в группу: ${sent.description}`);
     await run(C, 'DELETE FROM orders WHERE id = ?', ins.id);
+    if (thread) await renameTopic(C, user, group); // вернуть теме название прошлого заказа
     return { ok: false, error: 'group' };
   }
   await C.db.batch(o.items.map((i) => C.db.prepare('INSERT INTO order_items (order_id, product_id, brand, flavor, qty, price) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(ins.id, i.id, i.brand, i.flavor, i.qty, i.price)));
-  if (topic) {
-    await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: topic.thread_id, parse_mode: 'HTML',
+  if (thread) {
+    await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML',
       text: card, reply_markup: orderButtons(ins, group, null) }, 'card', `${ins.id}:topic_msg`);
-    await renameTopic(C, user, group);
   }
   const dm = await confirmOrder(C, ins, user);
   await touch(C, user.id);
