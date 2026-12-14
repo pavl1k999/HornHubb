@@ -77,10 +77,12 @@ const MAINTENANCE = document.documentElement.hasAttribute('data-maintenance');
 // Отдельного человека закрывают в таблице: лист «Подписчики», «Статус» → «заблокирован».
 const ALLOWED_LANGS = ['uk', 'ru', 'en'];
 
-// Владелец: видит магазин всегда — и во время техобслуживания, и при любых блокировках.
-// Номер аккаунта Telegram, а не ник: ник можно сменить или занять, номер — нет.
+// Владелец и свои люди: видят магазин всегда — и во время техобслуживания, и при любых блокировках.
+// Надёжнее номер аккаунта Telegram: ник можно сменить или занять, номер — нет.
 // 1271298179 — @pvlenemy. Ещё человек — допишите его номер через запятую (номер есть в таблице подписчиков).
 const OWNER_IDS = [1271298179];
+// Если номера человека пока нет — его ник без @. Сменит ник — доступ пропадёт: тогда впишите номер в OWNER_IDS.
+const OWNER_USERNAMES = ['ETH_55'];
 
 // Версия файлов из index.html (app.js?v=…) — с ней же грузим снежный шар и модель, чтобы не брать старые из кэша
 const ASSET_V = (() => { try { return new URL(document.currentScript.src).search; } catch { return ''; } })();
@@ -469,7 +471,9 @@ function districtPrice(sale, price, district = state.district) {
 const tg = window.Telegram?.WebApp ?? null;
 const isTg = Boolean(tg?.initData);
 const tgVersion = (v) => { try { return isTg && tg.isVersionAtLeast(v); } catch { return false; } };
-const IS_OWNER = isTg && OWNER_IDS.includes(Number(tg.initDataUnsafe?.user?.id));
+const tgUser = (isTg && tg.initDataUnsafe?.user) || {};
+const tgNick = String(tgUser.username || '').toLowerCase(); // ник в Telegram — без учёта регистра
+const IS_OWNER = isTg && (OWNER_IDS.includes(Number(tgUser.id)) || (tgNick !== '' && OWNER_USERNAMES.some((n) => n.toLowerCase() === tgNick)));
 
 const haptic = {
   tap()     { if (tgVersion('6.1')) try { tg.HapticFeedback.impactOccurred('light'); } catch {} },
