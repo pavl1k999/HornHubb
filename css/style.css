@@ -1218,6 +1218,7 @@ img { display: block; max-width: 100%; }
 .modal-head .icon-btn { margin: -6px -6px 0 0; }
 .modal-title { font: 600 19px/1.25 var(--font-display); }
 .modal-sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.modal-text { margin: 12px 0 4px; color: var(--text-2); font-size: 15px; line-height: 1.45; }
 .order-steps {
   list-style: none; counter-reset: s;
   display: flex; flex-direction: column; gap: 8px;

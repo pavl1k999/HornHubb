@@ -282,12 +282,14 @@ const I18N = {
     districtChanged: 'Район: {d}',
     itemsSum: 'Товары, {n} шт.', discount: 'Скидка', total: 'Итого', checkout: 'Оформить заказ',
     contactAdmin: 'Написать консультанту', unavailable: 'Нет в наличии — не войдёт в заказ',
+    contactTitle: 'Написать консультанту', contactText: 'Теперь можно просто написать боту в чат — сообщение сразу придёт менеджерам.',
+    contactGo: 'Перейти в чат', contactOk: 'Понятно',
     orderTitle: 'Ваш заказ', orderNo: 'Заказ', step1: 'Нажмите «Отправить» — откроется чат с консультантом.',
     step2: 'Текст заказа уже скопирован. Если он не подставился сам — просто вставьте его в сообщение.',
     sendTelegram: 'Отправить в Telegram', copy: 'Скопировать текст', copied: 'Заказ скопирован ✅',
     copyFailed: 'Не удалось скопировать — выделите текст вручную',
     step1Bot: 'Нажмите «Отправить заказ» — его сразу получит менеджер вашего района.',
-    step2Bot: 'Магазин закроется, а в чате с ботом сразу придёт подтверждение. Там же ответит менеджер; переписка удалится, когда заказ будет выдан.',
+    step2Bot: 'Магазин закроется, а в чате с ботом сразу придёт подтверждение. Там же ответит менеджер.',
     sendBot: 'Отправить заказ', sending: 'Отправляем…', orderSent: 'Заказ №{n} отправлен ✅',
     orderTooFast: 'Заказ уже отправлен — подождите немного', orderDenied: 'Не удалось отправить заказ',
     orderFallback: 'Бот недоступен — отправляем заказ консультанту напрямую',
@@ -329,12 +331,14 @@ const I18N = {
     districtChanged: 'Район: {d}',
     itemsSum: 'Товари, {n} шт.', discount: 'Знижка', total: 'Разом', checkout: 'Оформити замовлення',
     contactAdmin: 'Написати консультанту', unavailable: 'Немає в наявності — не увійде в замовлення',
+    contactTitle: 'Написати консультанту', contactText: 'Тепер можна просто написати боту в чат — повідомлення одразу прийде менеджерам.',
+    contactGo: 'Перейти в чат', contactOk: 'Зрозуміло',
     orderTitle: 'Ваше замовлення', orderNo: 'Замовлення', step1: 'Натисніть «Надіслати» — відкриється чат з консультантом.',
     step2: 'Текст замовлення вже скопійовано. Якщо він не підставився сам — просто вставте його в повідомлення.',
     sendTelegram: 'Надіслати в Telegram', copy: 'Скопіювати текст', copied: 'Замовлення скопійовано ✅',
     copyFailed: 'Не вдалося скопіювати — виділіть текст вручну',
     step1Bot: 'Натисніть «Надіслати замовлення» — його одразу отримає менеджер вашого району.',
-    step2Bot: 'Магазин закриється, а в чаті з ботом одразу прийде підтвердження. Там же відповість менеджер; листування видалиться, коли замовлення буде видано.',
+    step2Bot: 'Магазин закриється, а в чаті з ботом одразу прийде підтвердження. Там же відповість менеджер.',
     sendBot: 'Надіслати замовлення', sending: 'Надсилаємо…', orderSent: 'Замовлення №{n} надіслано ✅',
     orderTooFast: 'Замовлення вже надіслано — зачекайте трохи', orderDenied: 'Не вдалося надіслати замовлення',
     orderFallback: 'Бот недоступний — надсилаємо замовлення консультанту напряму',
@@ -376,12 +380,14 @@ const I18N = {
     districtChanged: 'District: {d}',
     itemsSum: 'Items, {n} pcs', discount: 'Discount', total: 'Total', checkout: 'Checkout',
     contactAdmin: 'Message consultant', unavailable: 'Out of stock — won’t be ordered',
+    contactTitle: 'Message consultant', contactText: 'You can now simply write to the bot in the chat — your message goes straight to our managers.',
+    contactGo: 'Go to chat', contactOk: 'Got it',
     orderTitle: 'Your order', orderNo: 'Order', step1: 'Tap “Send” — a chat with the consultant will open.',
     step2: 'The order text is already copied. If it isn’t filled in automatically, just paste it into the message.',
     sendTelegram: 'Send via Telegram', copy: 'Copy text', copied: 'Order copied ✅',
     copyFailed: 'Couldn’t copy — please select the text manually',
     step1Bot: 'Tap “Send order” — the manager of your district gets it right away.',
-    step2Bot: 'The shop will close and a confirmation will appear in the chat with the bot right away. The manager replies there too; the chat will be deleted once the order is handed over.',
+    step2Bot: 'The shop will close and a confirmation will appear in the chat with the bot right away. The manager replies there too.',
     sendBot: 'Send order', sending: 'Sending…', orderSent: 'Order #{n} sent ✅',
     orderTooFast: 'Order already sent — please wait a moment', orderDenied: 'Couldn’t send the order',
     orderFallback: 'The bot is unavailable — sending the order to the consultant directly',
@@ -842,10 +848,10 @@ const els = {
   sumSaved: $('sumSaved'), sumTotal: $('sumTotal'), checkoutBtn: $('checkoutBtn'),
   drawer: $('drawer'), backdrop: $('backdrop'),
   sheet: $('sheet'), sheetBody: $('sheetBody'),
-  order: $('orderModal'), orderMeta: $('orderMeta'), orderText: $('orderText'),
+  order: $('orderModal'), orderMeta: $('orderMeta'), orderText: $('orderText'), contact: $('contactModal'),
   toast: $('toast'),
 };
-const overlays = { drawer: els.drawer, sheet: els.sheet, order: els.order, gate: els.gate };
+const overlays = { drawer: els.drawer, sheet: els.sheet, order: els.order, gate: els.gate, contact: els.contact };
 
 /* ── Утилиты ──────────────────────────────────────────── */
 function t(key, vars) {
@@ -1947,9 +1953,19 @@ function helloBot() {
     .catch(() => {});
 }
 
+// «Написать консультанту»: с ботом достаточно написать ему в чат — показываем окно с подсказкой
 function contactManager() {
-  const bot = botMode() && botName();
-  openTelegramLink(bot ? `https://t.me/${bot}` : ADMIN_URL);
+  if (!botMode()) { openTelegramLink(ADMIN_URL); return; }
+  haptic.tap();
+  openOverlay('contact');
+}
+
+// «Перейти в чат»: магазин закрывается, под ним — чат с ботом
+function goToBotChat() {
+  const bot = botName();
+  if (bot) openTelegramLink(`https://t.me/${bot}`);
+  closeOverlay();
+  closeMiniApp();
 }
 
 // Закрыть магазин внутри Telegram (с небольшой паузой — чтобы успела открыться ссылка на чат)
@@ -2201,6 +2217,7 @@ const actions = {
   'copy-order': () => copyOrder(),
   'send-order': () => sendOrder(),
   contact: () => contactManager(),
+  'contact-chat': () => goToBotChat(),
   'clear-cart': () => clearCart(),
   district: (id, el) => setDistrict(el.dataset.value),
 };

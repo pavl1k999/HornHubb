@@ -15,7 +15,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Unbounded:wght@600;800&display=swap" rel="stylesheet">
   <!-- ?v= — версия файлов: меняйте её, когда меняете вместе index.html и js/css,
        иначе Telegram может взять старый файл из кэша -->
-  <link rel="stylesheet" href="css/style.css?v=2026-12-14-6">
+  <link rel="stylesheet" href="css/style.css?v=2026-12-14-7">
 </head>
 <body>
 
@@ -318,6 +318,28 @@
   <div class="sheet-body" id="sheetBody"></div>
 </div>
 
+<!-- «Написать консультанту»: теперь достаточно написать боту в чат -->
+<div class="modal" id="contactModal" role="dialog" aria-modal="true" aria-labelledby="contactTitle" inert aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div class="modal-title" id="contactTitle" data-i18n="contactTitle"></div>
+      <button class="icon-btn" data-action="close" data-i18n-aria="close">
+        <svg class="ic"><use href="#i-x"/></svg>
+      </button>
+    </div>
+    <p class="modal-text" data-i18n="contactText"></p>
+    <div class="modal-actions">
+      <button class="btn btn-tg btn-lg" data-action="contact-chat">
+        <svg class="ic"><use href="#i-chat"/></svg>
+        <span data-i18n="contactGo"></span>
+      </button>
+      <button class="btn btn-ghost btn-lg" data-action="close">
+        <span data-i18n="contactOk"></span>
+      </button>
+    </div>
+  </div>
+</div>
+
 <!-- Оформление заказа -->
 <div class="modal" id="orderModal" role="dialog" aria-modal="true" inert aria-hidden="true">
   <div class="modal-card">
@@ -371,6 +393,6 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="js/app.js?v=2026-12-14-6"></script>
+<script src="js/app.js?v=2026-12-14-7"></script>
 </body>
 </html>
