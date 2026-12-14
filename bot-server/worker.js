@@ -2,10 +2,11 @@
  * HORN HUB — сервер бота (Cloudflare Worker).
  *
  * Один общий бот. Покупатель пишет боту как в обычный чат и оформляет заказы в магазине (Mini App).
- * Всё уходит в закрытую группу менеджеров его района: каждый покупатель — отдельная тема,
- * заказы — карточками в теме «📋 Заказы» с кнопками. Менеджер пишет в тему — бот отправляет
- * покупателю от своего имени (имя менеджера покупатель не видит). У покупателя переписка
- * удаляется через CLEAN_HOURS часов после последнего сообщения, у менеджеров остаётся.
+ * Всё уходит в закрытую группу менеджеров его района: заказы — карточками в теме «📋 Заказы» с кнопками,
+ * каждый покупатель — отдельная тема (появляется, когда покупатель впервые напишет). По «🙋 Беру» бот сам
+ * спрашивает покупателя, где, когда и как он оплатит, а если тот молчит ANSWER_REMIND_MIN минут — напоминает.
+ * Менеджер пишет в тему — бот отправляет покупателю от своего имени (имя менеджера покупатель не видит).
+ * У покупателя переписка удаляется по «✅ Выдан» (без заказа — через CLEAN_HOURS часов), у менеджеров остаётся.
  *
  * Настройки (Cloudflare → Worker → Settings → Variables):
  *   BOT_TOKEN   — токен бота (секрет; вставляет владелец, в код и GitHub не попадает)
@@ -15,6 +16,7 @@
  *   DISTRICTS   — районы через запятую (по умолчанию Bemowo,Ożarów)
  *   CLEAN_HOURS — через сколько часов тишины чистить чат покупателя (по умолчанию 24)
  *   REMIND_MIN  — через сколько минут напомнить о новом заказе, который никто не взял (по умолчанию 10)
+ *   ANSWER_REMIND_MIN — через сколько минут после «Беру» напомнить молчащему покупателю (по умолчанию 60, 0 — не напоминать)
  * База — Cloudflare D1, привязка DB. Таблицы создаются сами.
  *
  * Telegram пускает в одну группу не больше 20 сообщений бота в минуту. Что не влезло — ждёт в очереди
@@ -27,6 +29,7 @@ const DEFAULTS = {
   ALLOWED_LANGS: 'uk,ru,en',
   CLEAN_HOURS: '24',
   REMIND_MIN: '10',
+  ANSWER_REMIND_MIN: '60',
   TZ: 'Europe/Warsaw',
 };
 const HARD_DELETE_H = 44;   // старше — удаляем даже посреди разговора (Telegram даёт удалять только 48 часов)
@@ -43,7 +46,8 @@ CREATE TABLE IF NOT EXISTS topics (user_id INTEGER, district TEXT, thread_id INT
 CREATE INDEX IF NOT EXISTS topics_thread ON topics (district, thread_id);
 CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, district TEXT, items TEXT,
   total REAL, saved REAL, comment TEXT, status TEXT DEFAULT 'new', staff TEXT, created_at INTEGER, updated_at INTEGER,
-  card_msg INTEGER, topic_msg INTEGER, reminded INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0);
+  card_msg INTEGER, topic_msg INTEGER, reminded INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0,
+  asked_at INTEGER, answered_at INTEGER, nudged_at INTEGER);
 CREATE INDEX IF NOT EXISTS orders_user ON orders (user_id, district);
 CREATE INDEX IF NOT EXISTS orders_status ON orders (status, created_at);
 CREATE TABLE IF NOT EXISTS order_items (order_id INTEGER, product_id INTEGER, brand TEXT, flavor TEXT, qty INTEGER, price REAL);
@@ -69,6 +73,7 @@ const T = {
     total: '💰 Итого: <b>{t}</b>',
     after: 'Менеджер скоро ответит здесь.\n🧹 Переписка удалится, когда заказ будет выдан.',
     taken: '👋 Здравствуйте! Менеджер взял в работу ваш заказ <b>№{n}</b>.\n\nЧтобы быстрее передать вам заказ, ответьте, пожалуйста, одним сообщением:\n1. Где вам удобно забрать заказ?\n2. В какое время?\n3. Как будете оплачивать?',
+    nudge: '⏰ Ваш заказ <b>№{n}</b> ещё актуален?\n\nЕсли да — ответьте, пожалуйста, одним сообщением: где и во сколько вам удобно его забрать и как будете оплачивать.\nЕсли передумали — просто напишите «отмена».',
     denied: '⛔ Доступ закрыт.',
     notReady: '⏳ Чат с менеджером этого района ещё не подключён. Попробуйте чуть позже.',
   },
@@ -81,6 +86,7 @@ const T = {
     total: '💰 Разом: <b>{t}</b>',
     after: 'Менеджер скоро відповість тут.\n🧹 Листування видалиться, коли замовлення буде видано.',
     taken: '👋 Добрий день! Менеджер узяв у роботу ваше замовлення <b>№{n}</b>.\n\nЩоб швидше передати вам замовлення, дайте, будь ласка, відповідь одним повідомленням:\n1. Де вам зручно забрати замовлення?\n2. О котрій годині?\n3. Як будете оплачувати?',
+    nudge: '⏰ Ваше замовлення <b>№{n}</b> ще актуальне?\n\nЯкщо так — дайте, будь ласка, відповідь одним повідомленням: де й о котрій годині вам зручно його забрати і як будете оплачувати.\nЯкщо передумали — просто напишіть «скасувати».',
     denied: '⛔ Доступ закрито.',
     notReady: '⏳ Чат з менеджером цього району ще не підключено. Спробуйте трохи пізніше.',
   },
@@ -93,6 +99,7 @@ const T = {
     total: '💰 Total: <b>{t}</b>',
     after: 'The manager will reply here soon.\n🧹 The chat will be deleted once the order is handed over.',
     taken: '👋 Hello! A manager has taken your order <b>#{n}</b>.\n\nTo get your order to you faster, please answer in one message:\n1. Where would you like to pick up your order?\n2. What time suits you?\n3. How will you pay?',
+    nudge: '⏰ Is your order <b>#{n}</b> still needed?\n\nIf so, please answer in one message: where and when you’d like to pick it up and how you’ll pay.\nIf you’ve changed your mind, just reply “cancel”.',
     denied: '⛔ Access denied.',
     notReady: '⏳ The chat with this district’s manager isn’t connected yet. Please try a bit later.',
   },
@@ -140,9 +147,23 @@ export default {
     await safe(() => watchWebhook(C));
     await safe(() => cleanChats(C));
     await safe(() => remindOrders(C));
+    await safe(() => nudgeBuyers(C));
     await safe(() => refreshHelp(C));
   },
 };
+
+// Колонки, добавленные позже: в уже созданную таблицу CREATE TABLE IF NOT EXISTS их не добавит
+const LATER_COLUMNS = { orders: ['asked_at INTEGER', 'answered_at INTEGER', 'nudged_at INTEGER'] };
+
+async function migrate(db) {
+  for (const [table, cols] of Object.entries(LATER_COLUMNS)) {
+    const have = new Set((await db.prepare(`PRAGMA table_info(${table})`).all()).results.map((c) => c.name));
+    for (const col of cols) {
+      if (have.has(col.split(' ')[0])) continue;
+      try { await db.exec(`ALTER TABLE ${table} ADD COLUMN ${col}`); } catch (e) { if (!/duplicate column/i.test(String(e && e.message))) throw e; }
+    }
+  }
+}
 
 let schemaReady = false;
 const memo = { staff: new Map(), botUser: null, secret: null };
@@ -154,6 +175,7 @@ async function context(env, ctx) {
     // Telegram даёт удалять сообщения не старше 48 ч — дольше 44 ч держать переписку нельзя
     cleanH: Math.min(HARD_DELETE_H, Math.max(1, Number(env.CLEAN_HOURS) || Number(DEFAULTS.CLEAN_HOURS))),
     remindMin: Number(env.REMIND_MIN || DEFAULTS.REMIND_MIN),
+    answerMin: ((v) => (Number.isFinite(v) && v >= 0 ? v : 60))(Number(env.ANSWER_REMIND_MIN ?? DEFAULTS.ANSWER_REMIND_MIN)),
     owners: String(env.OWNER_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean),
     shopUrl: env.SHOP_URL || '',
     tz: env.TZ || DEFAULTS.TZ,
@@ -161,6 +183,7 @@ async function context(env, ctx) {
   const C = { env, ctx, db: env.DB, cfg, now: Date.now(), api: (env.TG_API || 'https://api.telegram.org').replace(/\/$/, '') };
   if (!schemaReady) {
     await env.DB.exec(SCHEMA.replace(/\n(?!CREATE)/g, ' ').trim());
+    await migrate(env.DB);
     schemaReady = true;
   }
   return C;
@@ -482,6 +505,9 @@ async function relayToGroup(C, user, m) {
     await track(C, user.id, m.message_id);
     return false;
   }
+  // покупатель написал — значит, ответил на вопросы бота: напоминать уже не нужно
+  await run(C, `UPDATE orders SET answered_at = ? WHERE user_id = ? AND district = ? AND status = 'taken'
+    AND asked_at IS NOT NULL AND answered_at IS NULL`, C.now, user.id, group.district);
   let replyTo = null;
   if (m.reply_to_message) {
     const map = await one(C, 'SELECT group_msg FROM msgs WHERE user_id = ? AND user_msg = ?', user.id, m.reply_to_message.message_id);
@@ -528,6 +554,15 @@ async function ensureTopic(C, user, group) {
     return saved.thread_id;
   }
   await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML', text: await userCard(C, user) });
+  // Тема появляется с первым сообщением покупателя. Его открытые заказы — карточкой в тему (и заметка, если бот
+  // уже задал вопросы), а у карточки в «Заказах» появляется кнопка «💬 Открыть чат».
+  const open = await all(C, `SELECT * FROM orders WHERE user_id = ? AND district = ? AND status IN ('new', 'taken') ORDER BY id`, user.id, group.district);
+  for (const o of open) {
+    await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML',
+      text: orderCard(C, o, user), reply_markup: orderButtons(o, group, null) }, 'card', `${o.id}:topic_msg`);
+    if (o.asked_at) await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, text: ASK_NOTE });
+    if (o.card_msg) await tg(C, 'editMessageReplyMarkup', { chat_id: group.chat_id, message_id: o.card_msg, reply_markup: orderButtons(o, group, thread) });
+  }
   return thread;
 }
 
@@ -675,8 +710,8 @@ function helpText(C) {
     '📋 <b>Как здесь работать</b>',
     '',
     '• Новые заказы приходят сюда карточками. «🙋 Беру» — заказ ваш, второй менеджер увидит, что он занят. «✅ Выдан» — заказ закрыт и идёт в статистику вкусов.',
-    '• После «🙋 Беру» бот сам пишет покупателю, что заказ взят, и спрашивает: где забрать, во сколько и как оплатит. Ответ придёт в тему покупателя.',
-    '• Каждый покупатель — отдельная тема. Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет новый заказ за вами (тогда бот вопросов не задаёт).',
+    `• После «🙋 Беру» бот сам пишет покупателю, что заказ взят, и спрашивает: где забрать, во сколько и как оплатит.${C.cfg.answerMin ? ` Не ответил за ${dur(C.cfg.answerMin)} — бот напомнит ему и сообщит сюда.` : ''}`,
+    '• Каждый покупатель — отдельная тема. Она появляется, когда покупатель напишет (например, ответит на вопросы бота). Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет новый заказ за вами (тогда бот вопросов не задаёт).',
     '• Сообщение, которое начинается с «!», покупателю не уходит — заметка для своих.',
     '• «✅ Выдан» сразу удаляет переписку у покупателя (если других открытых заказов у него нет). Пока заказ не выдан — переписка остаётся.',
     `• Без заказа переписка у покупателя удаляется через ${C.cfg.cleanH} ч после последнего сообщения. Здесь история остаётся.`,
@@ -787,8 +822,10 @@ async function setStatus(C, order, status, who, group, user) {
 }
 
 // «🙋 Беру»: бот сам пишет покупателю, что заказ взят, и спрашивает, где и когда забрать и как оплатит —
-// чтобы не тянуть переписку. В теме покупателя остаётся заметка. Если менеджер сначала ответил сам
-// (первый ответ тоже берёт заказ), бот ничего не пишет.
+// чтобы не тянуть переписку. В теме покупателя остаётся заметка (если темы ещё нет — появится вместе с ней).
+// Если менеджер сначала ответил сам (первый ответ тоже берёт заказ), бот ничего не пишет.
+const ASK_NOTE = '🤖 Бот написал покупателю, что заказ взят в работу, и спросил: где забрать, во сколько и как оплатит.';
+
 async function askBuyer(C, order, group) {
   const user = await getUser(C, order.user_id);
   if (!user || isBanned(user)) return false;
@@ -802,12 +839,11 @@ async function askBuyer(C, order, group) {
   }
   await track(C, user.id, r.result.message_id, group.chat_id, null);
   await touch(C, user.id);
+  await run(C, 'UPDATE orders SET asked_at = ? WHERE id = ?', C.now, order.id); // для напоминания, если покупатель промолчит
   const topic = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, order.district);
   if (topic) {
-    await groupSend(C, group.chat_id, 'sendMessage', {
-      chat_id: group.chat_id, message_thread_id: topic.thread_id, parse_mode: 'HTML',
-      text: '🤖 Бот написал покупателю, что заказ взят в работу, и спросил: где забрать, во сколько и как оплатит.',
-    }, 'relay', `${user.id}:${r.result.message_id}`);
+    await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: topic.thread_id, text: ASK_NOTE },
+      'relay', `${user.id}:${r.result.message_id}`);
   }
   return true;
 }
@@ -876,23 +912,24 @@ async function apiOrder(C, body) {
 
   const ins = await one(C, `INSERT INTO orders (user_id, district, items, total, saved, comment, status, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?) RETURNING *`, user.id, o.district, JSON.stringify(o.items), o.total, o.saved, o.comment, C.now, C.now);
-  let thread;
-  try {
-    thread = await ensureTopic(C, user, group);
-  } catch (e) { // группа недоступна — заказ не сохраняем, магазин отправит его старым способом
-    console.log(String(e));
+  // Новую тему заказ не создаёт: она появится, когда покупатель напишет (ответит на вопросы бота).
+  // Если тема у покупателя уже есть — карточка идёт и туда.
+  const topic = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, group.district);
+  const card = orderCard(C, ins, user);
+  const sent = await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
+    text: card, reply_markup: orderButtons(ins, group, topic && topic.thread_id) }, 'card', `${ins.id}:card_msg`);
+  if (!sent.ok) { // группа недоступна — заказ не сохраняем, магазин отправит его старым способом
+    console.log(`заказ не доставлен в группу: ${sent.description}`);
     await run(C, 'DELETE FROM orders WHERE id = ?', ins.id);
     return { ok: false, error: 'group' };
   }
   await C.db.batch(o.items.map((i) => C.db.prepare('INSERT INTO order_items (order_id, product_id, brand, flavor, qty, price) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(ins.id, i.id, i.brand, i.flavor, i.qty, i.price)));
-
-  const card = orderCard(C, ins, user);
-  await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
-    text: card, reply_markup: orderButtons(ins, group, thread) }, 'card', `${ins.id}:card_msg`);
-  await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML',
-    text: card, reply_markup: orderButtons(ins, group, null) }, 'card', `${ins.id}:topic_msg`);
-  await renameTopic(C, user, group);
+  if (topic) {
+    await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: topic.thread_id, parse_mode: 'HTML',
+      text: card, reply_markup: orderButtons(ins, group, null) }, 'card', `${ins.id}:topic_msg`);
+    await renameTopic(C, user, group);
+  }
   const dm = await confirmOrder(C, ins, user);
   await touch(C, user.id);
   const me = await botUser(C);
@@ -1060,6 +1097,34 @@ async function wipeChat(C, userId) {
     C.db.prepare('DELETE FROM pending WHERE user_id = ?').bind(userId),
   ]);
   return rows.length;
+}
+
+const dur = (min) => (min % 60 ? `${min} мин` : `${min / 60} ч`);
+
+// Покупатель не ответил на вопросы бота за ANSWER_REMIND_MIN минут — один раз спрашиваем, актуален ли заказ,
+// и сообщаем менеджерам в «Заказы»
+async function nudgeBuyers(C) {
+  if (!C.cfg.answerMin) return;
+  const rows = await all(C, `SELECT * FROM orders WHERE status = 'taken' AND asked_at IS NOT NULL AND asked_at < ?
+    AND answered_at IS NULL AND nudged_at IS NULL LIMIT 10`, C.now - C.cfg.answerMin * 60e3);
+  for (const o of rows) {
+    await run(C, 'UPDATE orders SET nudged_at = ? WHERE id = ?', C.now, o.id); // только один раз, даже если не дошло
+    const user = await getUser(C, o.user_id);
+    if (!user || isBanned(user)) continue;
+    const r = await tg(C, 'sendMessage', { chat_id: user.id, parse_mode: 'HTML', protect_content: true, text: fill(T[langOf(user.lang)].nudge, { n: orderNo(o.id) }) });
+    if (!r.ok) {
+      if (r.error_code === 403) await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', user.id);
+      continue;
+    }
+    await track(C, user.id, r.result.message_id);
+    const group = await getGroup(C, o.district);
+    if (!group) continue;
+    await groupSend(C, group.chat_id, 'sendMessage', {
+      chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
+      text: `⏰ Заказ <b>№${orderNo(o.id)}</b>: покупатель не ответил на вопросы за ${dur(C.cfg.answerMin)} — бот напомнил ему.`,
+      reply_parameters: o.card_msg ? { message_id: o.card_msg, allow_sending_without_reply: true } : undefined,
+    });
+  }
 }
 
 // Напоминание: новый заказ никто не взял

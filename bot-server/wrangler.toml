@@ -28,3 +28,5 @@ SHEET_HOOK = "https://script.google.com/macros/s/AKfycbyJ76zkKy6f6FXxMT182EfZ-lC
 DISTRICTS = "Bemowo,Ożarów"
 CLEAN_HOURS = "24"
 REMIND_MIN = "10"
+# Через сколько минут после «🙋 Беру» напомнить покупателю, если он не ответил на вопросы бота (0 — не напоминать)
+ANSWER_REMIND_MIN = "60"
