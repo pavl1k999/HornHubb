@@ -8,6 +8,10 @@ workers_dev = true
 # можно было бы переключить на старую версию кода
 preview_urls = false
 
+# Журнал ошибок в Cloudflare (Workers → hornhub-bot → Logs). Тексты покупателей туда не пишутся
+[observability]
+enabled = true
+
 # Раз в минуту: очередь сообщений в группы, чистка чатов покупателей, напоминания о заказах, сторож вебхука
 [triggers]
 crons = ["* * * * *"]
