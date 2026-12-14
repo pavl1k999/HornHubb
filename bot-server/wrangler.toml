@@ -3,6 +3,10 @@
 name = "hornhub-bot"
 main = "worker.js"
 compatibility_date = "2026-06-01"
+workers_dev = true
+# Отдельные адреса для каждой версии не нужны: через /setup на таком адресе бота
+# можно было бы переключить на старую версию кода
+preview_urls = false
 
 # Раз в минуту: очередь сообщений в группы, чистка чатов покупателей, напоминания о заказах, сторож вебхука
 [triggers]
@@ -11,7 +15,7 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "hornhub-bot"
-database_id = "00000000-0000-0000-0000-000000000000" # заполняется при создании базы
+database_id = "e18fbba8-d8d4-47d7-87e8-e384c678257b"
 
 [vars]
 OWNER_IDS = "1271298179"
