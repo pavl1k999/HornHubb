@@ -68,6 +68,7 @@ const T = {
     accepted: '✅ <b>Заказ №{n} принят!</b>',
     total: '💰 Итого: <b>{t}</b>',
     after: 'Менеджер скоро ответит здесь.\n🧹 Переписка удалится, когда заказ будет выдан.',
+    taken: '👋 Здравствуйте! Менеджер взял в работу ваш заказ <b>№{n}</b>.\n\nЧтобы быстрее передать вам заказ, ответьте, пожалуйста, одним сообщением:\n1. Где вам удобно забрать заказ?\n2. В какое время?\n3. Как будете оплачивать?',
     denied: '⛔ Доступ закрыт.',
     notReady: '⏳ Чат с менеджером этого района ещё не подключён. Попробуйте чуть позже.',
   },
@@ -79,6 +80,7 @@ const T = {
     accepted: '✅ <b>Замовлення №{n} прийнято!</b>',
     total: '💰 Разом: <b>{t}</b>',
     after: 'Менеджер скоро відповість тут.\n🧹 Листування видалиться, коли замовлення буде видано.',
+    taken: '👋 Добрий день! Менеджер узяв у роботу ваше замовлення <b>№{n}</b>.\n\nЩоб швидше передати вам замовлення, дайте, будь ласка, відповідь одним повідомленням:\n1. Де вам зручно забрати замовлення?\n2. О котрій годині?\n3. Як будете оплачувати?',
     denied: '⛔ Доступ закрито.',
     notReady: '⏳ Чат з менеджером цього району ще не підключено. Спробуйте трохи пізніше.',
   },
@@ -90,6 +92,7 @@ const T = {
     accepted: '✅ <b>Order #{n} accepted!</b>',
     total: '💰 Total: <b>{t}</b>',
     after: 'The manager will reply here soon.\n🧹 The chat will be deleted once the order is handed over.',
+    taken: '👋 Hello! A manager has taken your order <b>#{n}</b>.\n\nTo get your order to you faster, please answer in one message:\n1. Where would you like to pick up your order?\n2. What time suits you?\n3. How will you pay?',
     denied: '⛔ Access denied.',
     notReady: '⏳ The chat with this district’s manager isn’t connected yet. Please try a bit later.',
   },
@@ -672,7 +675,8 @@ function helpText(C) {
     '📋 <b>Как здесь работать</b>',
     '',
     '• Новые заказы приходят сюда карточками. «🙋 Беру» — заказ ваш, второй менеджер увидит, что он занят. «✅ Выдан» — заказ закрыт и идёт в статистику вкусов.',
-    '• Каждый покупатель — отдельная тема. Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет новый заказ за вами.',
+    '• После «🙋 Беру» бот сам пишет покупателю, что заказ взят, и спрашивает: где забрать, во сколько и как оплатит. Ответ придёт в тему покупателя.',
+    '• Каждый покупатель — отдельная тема. Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет новый заказ за вами (тогда бот вопросов не задаёт).',
     '• Сообщение, которое начинается с «!», покупателю не уходит — заметка для своих.',
     '• «✅ Выдан» сразу удаляет переписку у покупателя (если других открытых заказов у него нет). Пока заказ не выдан — переписка остаётся.',
     `• Без заказа переписка у покупателя удаляется через ${C.cfg.cleanH} ч после последнего сообщения. Здесь история остаётся.`,
@@ -751,6 +755,9 @@ async function onCallback(C, q) {
   const next = { take: 'taken', done: 'done', cancel: 'cancelled', reopen: 'taken' }[act];
   const wiped = await setStatus(C, order, next, who, group);
   if (wiped) return answer('✅ Выдан. Переписка у покупателя удалена');
+  if (act === 'take') {
+    return answer(await askBuyer(C, order, group) ? '🙋 Заказ ваш. Бот спросил покупателя: где, когда, как оплатит' : '🙋 Заказ ваш. ⚠️ Вопросы покупателю не доставлены');
+  }
   return answer({ taken: '🙋 Заказ ваш', done: '✅ Выдан', cancelled: '❌ Отменён' }[next]);
 }
 
@@ -776,6 +783,32 @@ async function setStatus(C, order, status, who, group, user) {
   const open = await one(C, `SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN ('new', 'taken')`, order.user_id);
   if (open.n) return false; // у покупателя есть другой невыданный заказ — переписка ещё нужна
   await wipeChat(C, order.user_id);
+  return true;
+}
+
+// «🙋 Беру»: бот сам пишет покупателю, что заказ взят, и спрашивает, где и когда забрать и как оплатит —
+// чтобы не тянуть переписку. В теме покупателя остаётся заметка. Если менеджер сначала ответил сам
+// (первый ответ тоже берёт заказ), бот ничего не пишет.
+async function askBuyer(C, order, group) {
+  const user = await getUser(C, order.user_id);
+  if (!user || isBanned(user)) return false;
+  const r = await tg(C, 'sendMessage', {
+    chat_id: user.id, parse_mode: 'HTML', protect_content: true,
+    text: fill(T[langOf(user.lang)].taken, { n: orderNo(order.id) }),
+  });
+  if (!r.ok) {
+    if (r.error_code === 403) await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', user.id);
+    return false;
+  }
+  await track(C, user.id, r.result.message_id, group.chat_id, null);
+  await touch(C, user.id);
+  const topic = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, order.district);
+  if (topic) {
+    await groupSend(C, group.chat_id, 'sendMessage', {
+      chat_id: group.chat_id, message_thread_id: topic.thread_id, parse_mode: 'HTML',
+      text: '🤖 Бот написал покупателю, что заказ взят в работу, и спросил: где забрать, во сколько и как оплатит.',
+    }, 'relay', `${user.id}:${r.result.message_id}`);
+  }
   return true;
 }
 
