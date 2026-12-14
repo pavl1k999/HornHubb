@@ -285,7 +285,7 @@ const I18N = {
     sendTelegram: 'Отправить в Telegram', copy: 'Скопировать текст', copied: 'Заказ скопирован ✅',
     copyFailed: 'Не удалось скопировать — выделите текст вручную',
     step1Bot: 'Нажмите «Отправить заказ» — его сразу получит менеджер вашего района.',
-    step2Bot: 'Ответ придёт в чат с ботом. Переписка там очищается через 24 часа после последнего сообщения.',
+    step2Bot: 'Магазин закроется, а в чате с ботом сразу придёт подтверждение. Там же ответит менеджер; переписка очищается через 24 часа после последнего сообщения.',
     sendBot: 'Отправить заказ', sending: 'Отправляем…', orderSent: 'Заказ №{n} отправлен ✅',
     orderTooFast: 'Заказ уже отправлен — подождите немного', orderDenied: 'Не удалось отправить заказ',
     orderFallback: 'Бот недоступен — отправляем заказ консультанту напрямую',
@@ -332,7 +332,7 @@ const I18N = {
     sendTelegram: 'Надіслати в Telegram', copy: 'Скопіювати текст', copied: 'Замовлення скопійовано ✅',
     copyFailed: 'Не вдалося скопіювати — виділіть текст вручну',
     step1Bot: 'Натисніть «Надіслати замовлення» — його одразу отримає менеджер вашого району.',
-    step2Bot: 'Відповідь прийде в чат з ботом. Листування там очищується через 24 години після останнього повідомлення.',
+    step2Bot: 'Магазин закриється, а в чаті з ботом одразу прийде підтвердження. Там же відповість менеджер; листування очищується через 24 години після останнього повідомлення.',
     sendBot: 'Надіслати замовлення', sending: 'Надсилаємо…', orderSent: 'Замовлення №{n} надіслано ✅',
     orderTooFast: 'Замовлення вже надіслано — зачекайте трохи', orderDenied: 'Не вдалося надіслати замовлення',
     orderFallback: 'Бот недоступний — надсилаємо замовлення консультанту напряму',
@@ -379,7 +379,7 @@ const I18N = {
     sendTelegram: 'Send via Telegram', copy: 'Copy text', copied: 'Order copied ✅',
     copyFailed: 'Couldn’t copy — please select the text manually',
     step1Bot: 'Tap “Send order” — the manager of your district gets it right away.',
-    step2Bot: 'The reply comes to the chat with the bot. That chat is cleared 24 hours after the last message.',
+    step2Bot: 'The shop will close and a confirmation will appear in the chat with the bot right away. The manager replies there too; the chat is cleared 24 hours after the last message.',
     sendBot: 'Send order', sending: 'Sending…', orderSent: 'Order #{n} sent ✅',
     orderTooFast: 'Order already sent — please wait a moment', orderDenied: 'Couldn’t send the order',
     orderFallback: 'The bot is unavailable — sending the order to the consultant directly',
@@ -1948,6 +1948,12 @@ function contactManager() {
   openTelegramLink(bot ? `https://t.me/${bot}` : ADMIN_URL);
 }
 
+// Закрыть магазин внутри Telegram (с небольшой паузой — чтобы успела открыться ссылка на чат)
+function closeMiniApp() {
+  if (!isTg) return;
+  setTimeout(() => { try { tg.close(); } catch {} }, 600);
+}
+
 function setSending(on) {
   ui.sending = on;
   const btn = els.order.querySelector('[data-action="send-order"]');
@@ -1981,9 +1987,11 @@ async function sendOrderToBot() {
     showView('shop');
     renderAll();
     showToast(t('orderSent', { n: res.number }));
-    // открываем чат с ботом; если покупатель ещё не запускал бота, подтверждение придёт после «Start»
+    // Магазин закрывается, под ним — чат с ботом, где уже лежит подтверждение заказа.
+    // Если покупатель ещё не запускал бота, ссылка ?start=o№ покажет «Start», и подтверждение придёт сразу.
     const bot = res.bot || botName();
     if (bot) openTelegramLink(`https://t.me/${bot}${res.dm ? '' : `?start=o${res.number}`}`);
+    closeMiniApp();
     return;
   }
   if (res?.error === 'tooFast' || res?.error === 'denied') {
