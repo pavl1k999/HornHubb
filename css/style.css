@@ -958,8 +958,9 @@ img { display: block; max-width: 100%; }
 .panel textarea::placeholder { color: var(--muted); }
 
 .req { color: var(--pink); }
-.district-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.district-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .district-btn {
+  flex: 1 1 120px; /* не влезли в ряд — последний район растягивается на всю строку */
   display: flex; align-items: center; justify-content: center; gap: 8px;
   height: 48px; padding: 0 12px;
   border-radius: 14px;
@@ -1093,7 +1094,7 @@ img { display: block; max-width: 100%; }
   border-radius: 14px;
 }
 /* районов может стать много — переносим на новые строки */
-.segmented-wrap { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+.segmented-wrap { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); }
 .segmented button {
   height: 36px; border-radius: 10px;
   font-weight: 600; font-size: 14px; color: var(--text-2);

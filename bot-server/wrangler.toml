@@ -25,7 +25,7 @@ database_id = "e18fbba8-d8d4-47d7-87e8-e384c678257b"
 OWNER_IDS = "1271298179"
 SHOP_URL = "https://pavl1k999.github.io/HornHubb/"
 SHEET_HOOK = "https://script.google.com/macros/s/AKfycbyJ76zkKy6f6FXxMT182EfZ-lCA6_LqeRbd3XHvB83hjl9bWU33NW8RzR-aeY8RD-hpRg/exec"
-DISTRICTS = "Bemowo,Ożarów"
+DISTRICTS = "Bemowo,Ożarów,Ursus"
 CLEAN_HOURS = "24"
 REMIND_MIN = "10"
 # Через сколько минут после «🙋 Беру» напомнить покупателю, если он не ответил на вопросы бота (0 — не напоминать)
