@@ -165,6 +165,7 @@ export default {
   async scheduled(event, env, ctx) {
     if (!env.BOT_TOKEN || !env.DB) return;
     const C = await context(env, ctx);
+    await safe(() => purgeOrders(C));
     await safe(() => flushOutbox(C));
     await safe(() => watchWebhook(C));
     await safe(() => cleanChats(C));
@@ -1288,6 +1289,66 @@ async function remindOrders(C) {
     });
     await run(C, 'UPDATE orders SET reminded = 1 WHERE id = ?', o.id);
   }
+}
+
+/* ── Удаление тестовых заказов (разово, по записи в базе) ──────────────── */
+// В meta записывают purge = {"upto": N}. Ближайший запуск по расписанию удаляет заказы с id ≤ N: из базы (а значит,
+// из /stats и /clients), их карточки — из «📋 Заказов», ветки их покупателей — из групп, переписку — у покупателей.
+// Покупателя, у которого есть заказ новее, не трогаем. Если удалено всё — нумерация снова начнётся с №1001.
+// Отчёт остаётся в meta purge (поле done).
+async function purgeOrders(C) {
+  const raw = await getMeta(C, 'purge');
+  let job = null;
+  try { job = JSON.parse(raw); } catch (e) { /* нет задания */ }
+  if (!job || job.done || !(job.upto > 0) || (job.at && C.now - job.at < 10 * 60e3)) return;
+  const claim = await run(C, "UPDATE meta SET v = ? WHERE k = 'purge' AND v = ?", JSON.stringify({ ...job, at: C.now }), raw);
+  if (!claim.meta || !claim.meta.changes) return; // задание уже взял другой запуск
+  const orders = await all(C, 'SELECT id, user_id, district, card_msg, topic_msg FROM orders WHERE id <= ?', job.upto);
+  const newer = new Set((await all(C, 'SELECT DISTINCT user_id, district FROM orders WHERE id > ?', job.upto)).map((o) => `${o.user_id}:${o.district}`));
+  const report = { upto: job.upto, orders: orders.length, cards: {}, topics: {}, wiped: 0 };
+  let clean = true;
+  const drop = async (chatId, ids) => {
+    for (let i = 0; i < ids.length; i += 100) {
+      const r = await tg(C, 'deleteMessages', { chat_id: chatId, message_ids: ids.slice(i, i + 100) });
+      if (!r.ok) return r.description || 'ошибка';
+    }
+    return ids.length;
+  };
+  for (const g of await all(C, 'SELECT * FROM groups')) {
+    const mine = orders.filter((o) => o.district === g.district);
+    const cards = mine.map((o) => o.card_msg).filter(Boolean);
+    if (cards.length) {
+      report.cards[g.district] = await drop(g.chat_id, cards);
+      if (typeof report.cards[g.district] !== 'number') clean = false;
+    }
+    for (const userId of new Set(mine.map((o) => o.user_id))) {
+      if (newer.has(`${userId}:${g.district}`)) continue;
+      const t = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', userId, g.district);
+      if (!t) continue;
+      const r = await tg(C, 'deleteForumTopic', { chat_id: g.chat_id, message_thread_id: t.thread_id });
+      if (r.ok || TOPIC_GONE.test(r.description || '')) {
+        await run(C, 'DELETE FROM topics WHERE user_id = ? AND district = ?', userId, g.district);
+        report.topics[`${g.district}:${t.thread_id}`] = 'удалена';
+      } else { // ветку удалить не дали (нужно право «Удаление сообщений») — убираем хотя бы карточки с кнопками
+        await drop(g.chat_id, mine.filter((o) => o.user_id === userId && o.topic_msg).map((o) => o.topic_msg));
+        report.topics[`${g.district}:${t.thread_id}`] = r.description || 'ошибка';
+        clean = false;
+      }
+    }
+  }
+  for (const userId of new Set(orders.map((o) => o.user_id))) {
+    if (![...newer].some((k) => k.startsWith(`${userId}:`))) report.wiped += await wipeChat(C, userId);
+  }
+  await C.db.batch([
+    C.db.prepare('DELETE FROM order_items WHERE order_id <= ?').bind(job.upto),
+    C.db.prepare('DELETE FROM orders WHERE id <= ?').bind(job.upto),
+    C.db.prepare("DELETE FROM outbox WHERE kind = 'card' AND CAST(ref AS INTEGER) <= ?").bind(job.upto),
+  ]);
+  // заказов не осталось и в группах от них ничего нет — следующий заказ снова будет №1001
+  if (clean && !(await one(C, 'SELECT COUNT(*) AS n FROM orders')).n) {
+    try { await run(C, "DELETE FROM sqlite_sequence WHERE name = 'orders'"); report.numbering = `с №${orderNo(1)}`; } catch (e) { report.numbering = String(e); }
+  }
+  await setMeta(C, 'purge', JSON.stringify({ ...report, done: C.now }));
 }
 
 /* ── Сообщение всем: ветка «📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!» ──────────────── */
