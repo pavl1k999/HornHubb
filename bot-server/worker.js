@@ -767,7 +767,7 @@ function helpText(C) {
     `• После «🙋 Беру» бот сам пишет покупателю, что заказ взят, предупреждает, что оплата только наличными, и спрашивает, во сколько он заберёт заказ.${C.cfg.answerMin ? ` Не ответил за ${dur(C.cfg.answerMin)} — бот напомнит ему (там же кнопка «Отменить заказ») и сообщит сюда.` : ''}`,
     '• Каждый покупатель — отдельная тема. Она появляется по «🙋 Беру» (если тема с прошлых заказов есть — заказ придёт в неё) или когда покупатель сам напишет. Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет за вами новые заказы покупателя (тогда бот покупателю сам не пишет).',
     '• Сообщение, которое начинается с «!», покупателю не уходит — заметка для своих.',
-    '• «✅ Выдан» сразу удаляет переписку у покупателя (если других открытых заказов у него нет). Пока заказ в работе — переписка остаётся.',
+    '• «✅ Выдан» сразу удаляет всю переписку у покупателя (даже если у него есть ещё заказ в работе). Пока заказ в работе — переписка остаётся.',
     '• «❌ Отмена» тоже удаляет переписку, а потом бот пишет покупателю, что заказ отменён. Нажали по ошибке — «↩️ Вернуть в работу».',
     `• Без заказа переписка у покупателя удаляется через ${C.cfg.cleanH} ч после последнего сообщения. Здесь история остаётся.`,
     `• Если заказ ${C.cfg.remindMin} минут никто не взял — бот напомнит.`,
@@ -836,10 +836,10 @@ async function onCallback(C, q) {
     return answer(now.status === 'new' ? 'Сначала нажмите «🙋 Беру»' : `Заказ уже ${STATUS[now.status].label}${now.staff ? ` (${now.staff})` : ''}`);
   }
   const told = (sent) => (sent.id ? 'Бот сообщил покупателю' : sent.why === 'blocked' ? '⚠️ Покупатель заблокировал бота' : 'Покупателю не сообщили');
-  if (act === 'done') return answer(res.wiped ? '✅ Выдан. Переписка у покупателя удалена' : '✅ Выдан');
+  if (act === 'done') return answer('✅ Выдан. Переписка у покупателя удалена');
   if (act === 'cancel') { // переписку у покупателя setStatus уже удалил — теперь сообщаем об отмене
     const sent = await notifyBuyer(C, order, group, 'cancelled');
-    return answer(`❌ Отменён. ${res.wiped ? 'Переписка у покупателя удалена. ' : ''}${told(sent)}`);
+    return answer(`❌ Отменён. Переписка у покупателя удалена. ${told(sent)}`);
   }
   // «🙋 Беру» и «↩️ Вернуть в работу»: тема-чат с покупателем и карточкой заказа, в «Заказах» — кнопка «💬 Открыть чат»
   const chat = await openChat(C, order, group);
@@ -880,10 +880,8 @@ async function onBuyerButton(C, q, answer) {
     return answer(L.closed);
   }
   await answer();
-  // переписку (и само напоминание) setStatus удалил — сообщение об отмене приходит заново;
-  // если у покупателя есть другой открытый заказ, переписка остаётся и напоминание просто становится отменой
-  if (res.wiped) await notifyBuyer(C, order, group, 'cancelled');
-  else await tg(C, 'editMessageText', { ...msg, parse_mode: 'HTML', text: fill(L.cancelled, { n: orderNo(order.id) }), reply_markup: shopButton(C, L) });
+  // переписку (и само напоминание) setStatus удалил — сообщение об отмене приходит заново
+  await notifyBuyer(C, order, group, 'cancelled');
   await touch(C, user.id);
   await groupSend(C, group.chat_id, 'sendMessage', {
     chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
@@ -894,7 +892,7 @@ async function onBuyerButton(C, q, answer) {
 
 // Статус меняется, только если заказ всё ещё в том статусе, в каком его прочитали: если двое нажали одновременно,
 // сработает одно нажатие. Возвращает null, если кто-то успел раньше, иначе { wiped } — удалена ли переписка у покупателя:
-// «✅ Выдан» и «❌ Отмена» удаляют её, если других открытых заказов у покупателя нет.
+// «✅ Выдан» и «❌ Отмена» удаляют её всю, даже если у покупателя есть ещё открытый заказ (в группе история остаётся).
 async function setStatus(C, order, status, staff, group, user) {
   const r = await run(C, 'UPDATE orders SET status = ?, staff = ?, updated_at = ? WHERE id = ? AND status = ?',
     status, staff, C.now, order.id, order.status);
@@ -912,8 +910,6 @@ async function setStatus(C, order, status, staff, group, user) {
       reply_markup: orderButtons(order, group, null) });
   }
   if (status !== 'done' && status !== 'cancelled') return { wiped: false };
-  const open = await one(C, `SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN ('new', 'taken')`, order.user_id);
-  if (open.n) return { wiped: false }; // у покупателя есть другой открытый заказ — переписка ещё нужна
   await wipeChat(C, order.user_id);
   return { wiped: true };
 }
