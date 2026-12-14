@@ -5,6 +5,7 @@
  * Всё уходит в закрытую группу менеджеров его района: заказы — карточками в теме «📋 Заказы» с кнопками,
  * каждый покупатель — отдельная тема (появляется, когда покупатель впервые напишет). По «🙋 Беру» бот сам
  * спрашивает покупателя, где, когда и как он оплатит, а если тот молчит ANSWER_REMIND_MIN минут — напоминает.
+ * «✅ Выдан» и «❌ Отмена» появляются только после «🙋 Беру»; об отмене бот сообщает покупателю.
  * Менеджер пишет в тему — бот отправляет покупателю от своего имени (имя менеджера покупатель не видит).
  * У покупателя переписка удаляется по «✅ Выдан» (без заказа — через CLEAN_HOURS часов), у менеджеров остаётся.
  *
@@ -73,7 +74,11 @@ const T = {
     total: '💰 Итого: <b>{t}</b>',
     after: 'Менеджер скоро ответит здесь.\n🧹 Переписка удалится, когда заказ будет выдан.',
     taken: '👋 Здравствуйте! Менеджер взял в работу ваш заказ <b>№{n}</b>.\n\nЧтобы быстрее передать вам заказ, ответьте, пожалуйста, одним сообщением:\n1. Где вам удобно забрать заказ?\n2. В какое время?\n3. Как будете оплачивать?',
-    nudge: '⏰ Ваш заказ <b>№{n}</b> ещё актуален?\n\nЕсли да — ответьте, пожалуйста, одним сообщением: где и во сколько вам удобно его забрать и как будете оплачивать.\nЕсли передумали — просто напишите «отмена».',
+    nudge: '⏰ Ваш заказ <b>№{n}</b> ещё актуален?\n\nЕсли да — ответьте, пожалуйста, одним сообщением: где и во сколько вам удобно его забрать и как будете оплачивать.\nЕсли передумали — нажмите «❌ Отменить заказ».',
+    cancelBtn: '❌ Отменить заказ',
+    cancelled: '❌ Заказ <b>№{n}</b> отменён.\n\nЕсли он ещё нужен — оформите новый в магазине или напишите сюда.',
+    reopened: '↩️ Заказ <b>№{n}</b> снова в работе.',
+    closed: 'Этот заказ уже закрыт.',
     denied: '⛔ Доступ закрыт.',
     notReady: '⏳ Чат с менеджером этого района ещё не подключён. Попробуйте чуть позже.',
   },
@@ -86,7 +91,11 @@ const T = {
     total: '💰 Разом: <b>{t}</b>',
     after: 'Менеджер скоро відповість тут.\n🧹 Листування видалиться, коли замовлення буде видано.',
     taken: '👋 Добрий день! Менеджер узяв у роботу ваше замовлення <b>№{n}</b>.\n\nЩоб швидше передати вам замовлення, дайте, будь ласка, відповідь одним повідомленням:\n1. Де вам зручно забрати замовлення?\n2. О котрій годині?\n3. Як будете оплачувати?',
-    nudge: '⏰ Ваше замовлення <b>№{n}</b> ще актуальне?\n\nЯкщо так — дайте, будь ласка, відповідь одним повідомленням: де й о котрій годині вам зручно його забрати і як будете оплачувати.\nЯкщо передумали — просто напишіть «скасувати».',
+    nudge: '⏰ Ваше замовлення <b>№{n}</b> ще актуальне?\n\nЯкщо так — дайте, будь ласка, відповідь одним повідомленням: де й о котрій годині вам зручно його забрати і як будете оплачувати.\nЯкщо передумали — натисніть «❌ Скасувати замовлення».',
+    cancelBtn: '❌ Скасувати замовлення',
+    cancelled: '❌ Замовлення <b>№{n}</b> скасовано.\n\nЯкщо воно ще потрібне — оформіть нове в магазині або напишіть сюди.',
+    reopened: '↩️ Замовлення <b>№{n}</b> знову в роботі.',
+    closed: 'Це замовлення вже закрито.',
     denied: '⛔ Доступ закрито.',
     notReady: '⏳ Чат з менеджером цього району ще не підключено. Спробуйте трохи пізніше.',
   },
@@ -99,7 +108,11 @@ const T = {
     total: '💰 Total: <b>{t}</b>',
     after: 'The manager will reply here soon.\n🧹 The chat will be deleted once the order is handed over.',
     taken: '👋 Hello! A manager has taken your order <b>#{n}</b>.\n\nTo get your order to you faster, please answer in one message:\n1. Where would you like to pick up your order?\n2. What time suits you?\n3. How will you pay?',
-    nudge: '⏰ Is your order <b>#{n}</b> still needed?\n\nIf so, please answer in one message: where and when you’d like to pick it up and how you’ll pay.\nIf you’ve changed your mind, just reply “cancel”.',
+    nudge: '⏰ Is your order <b>#{n}</b> still needed?\n\nIf so, please answer in one message: where and when you’d like to pick it up and how you’ll pay.\nIf you’ve changed your mind, tap “❌ Cancel order”.',
+    cancelBtn: '❌ Cancel order',
+    cancelled: '❌ Order <b>#{n}</b> has been cancelled.\n\nIf you still need it, place a new one in the shop or write here.',
+    reopened: '↩️ Order <b>#{n}</b> is back in progress.',
+    closed: 'This order is already closed.',
     denied: '⛔ Access denied.',
     notReady: '⏳ The chat with this district’s manager isn’t connected yet. Please try a bit later.',
   },
@@ -225,6 +238,7 @@ function langBlocked(C, code) {
   return !C.cfg.langs.some((a) => l === a || l.startsWith(`${a}-`));
 }
 const isBanned = (u) => Boolean(u && (u.banned || u.sheet_banned));
+const shopButton = (C, L) => (C.cfg.shopUrl ? { inline_keyboard: [[{ text: L.shop, web_app: { url: C.cfg.shopUrl } }]] } : undefined);
 const userLabel = (u) => (u.username ? `@${u.username}` : `${u.name || 'Без имени'} (без ника)`);
 
 let timeFmt = null;
@@ -456,8 +470,7 @@ async function onPrivate(C, m) {
       if (order) { await confirmOrder(C, order, user); await touch(C, from.id); return; }
     }
     const r = await tg(C, 'sendMessage', {
-      chat_id: from.id, parse_mode: 'HTML', text: fill(L.hello, { h: C.cfg.cleanH }),
-      reply_markup: C.cfg.shopUrl ? { inline_keyboard: [[{ text: L.shop, web_app: { url: C.cfg.shopUrl } }]] } : undefined,
+      chat_id: from.id, parse_mode: 'HTML', text: fill(L.hello, { h: C.cfg.cleanH }), reply_markup: shopButton(C, L),
     });
     if (r.ok) await track(C, from.id, r.result.message_id);
     await touch(C, from.id);
@@ -496,9 +509,23 @@ async function askDistrict(C, user) {
   if (r.ok) await track(C, user.id, r.result.message_id);
 }
 
-// Сообщение покупателя → тема в группе его района
+// Куда переслать сообщение покупателя. Ответ на сообщение из группы — в ту же группу. Есть открытый заказ — в группу
+// его района (даже если в магазине потом выбрали другой район: цены по районам разные, покупатель может просто
+// посмотреть). Иначе — в группу района, выбранного в магазине.
+async function chatGroup(C, user, m) {
+  if (m.reply_to_message) {
+    const g = await one(C, 'SELECT g.* FROM msgs s JOIN groups g ON g.chat_id = s.group_chat WHERE s.user_id = ? AND s.user_msg = ?',
+      user.id, m.reply_to_message.message_id);
+    if (g) return g;
+  }
+  const g = await one(C, `SELECT g.* FROM orders o JOIN groups g ON g.district = o.district
+    WHERE o.user_id = ? AND o.status IN ('new', 'taken') ORDER BY o.id DESC LIMIT 1`, user.id);
+  return g || getGroup(C, user.district);
+}
+
+// Сообщение покупателя → тема в группе района
 async function relayToGroup(C, user, m) {
-  const group = await getGroup(C, user.district);
+  const group = await chatGroup(C, user, m);
   if (!group) {
     const r = await tg(C, 'sendMessage', { chat_id: user.id, text: T[langOf(user.lang)].notReady });
     if (r.ok) await track(C, user.id, r.result.message_id);
@@ -643,9 +670,9 @@ async function onGroup(C, m) {
   }
   await track(C, user.id, r.result.message_id, m.chat.id, m.message_id);
   await touch(C, user.id);
-  // первый ответ менеджера закрепляет новый заказ за ним
-  const order = await lastOrder(C, user.id, group.district);
-  if (order && order.status === 'new') await setStatus(C, order, 'taken', staffName(m), group, user);
+  // первый ответ менеджера закрепляет за ним новые заказы покупателя (бот тогда вопросов не задаёт)
+  const fresh = await all(C, `SELECT * FROM orders WHERE user_id = ? AND district = ? AND status = 'new' ORDER BY id`, user.id, group.district);
+  for (const o of fresh) await setStatus(C, o, 'taken', staffName(m), group, user);
 }
 
 const staffName = (x) => (x.sender_chat ? 'админ' : (x.from && (x.from.first_name || x.from.username)) || 'менеджер').slice(0, 30);
@@ -709,11 +736,12 @@ function helpText(C) {
   return [
     '📋 <b>Как здесь работать</b>',
     '',
-    '• Новые заказы приходят сюда карточками. «🙋 Беру» — заказ ваш, второй менеджер увидит, что он занят. «✅ Выдан» — заказ закрыт и идёт в статистику вкусов.',
-    `• После «🙋 Беру» бот сам пишет покупателю, что заказ взят, и спрашивает: где забрать, во сколько и как оплатит.${C.cfg.answerMin ? ` Не ответил за ${dur(C.cfg.answerMin)} — бот напомнит ему и сообщит сюда.` : ''}`,
-    '• Каждый покупатель — отдельная тема. Она появляется, когда покупатель напишет (например, ответит на вопросы бота). Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет новый заказ за вами (тогда бот вопросов не задаёт).',
+    '• Новые заказы приходят сюда карточками. «🙋 Беру» — заказ ваш, второй менеджер увидит, что он занят. После этого появляются «✅ Выдан» (заказ закрыт и идёт в статистику вкусов) и «❌ Отмена».',
+    `• После «🙋 Беру» бот сам пишет покупателю, что заказ взят, и спрашивает: где забрать, во сколько и как оплатит. Если у покупателя уже есть заказ в работе — второй раз не спрашивает.${C.cfg.answerMin ? ` Не ответил за ${dur(C.cfg.answerMin)} — бот напомнит ему (там же кнопка «Отменить заказ») и сообщит сюда.` : ''}`,
+    '• Каждый покупатель — отдельная тема. Она появляется, когда покупатель напишет (например, ответит на вопросы бота). Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет за вами новые заказы покупателя (тогда бот вопросов не задаёт).',
     '• Сообщение, которое начинается с «!», покупателю не уходит — заметка для своих.',
     '• «✅ Выдан» сразу удаляет переписку у покупателя (если других открытых заказов у него нет). Пока заказ не выдан — переписка остаётся.',
+    '• «❌ Отмена» — бот сообщит покупателю, что заказ отменён. Нажали по ошибке — «↩️ Вернуть в работу».',
     `• Без заказа переписка у покупателя удаляется через ${C.cfg.cleanH} ч после последнего сообщения. Здесь история остаётся.`,
     `• Если заказ ${C.cfg.remindMin} минут никто не взял — бот напомнит.`,
     '',
@@ -759,48 +787,82 @@ async function banFromTopic(C, m, group, ban) {
 
 /* ── Кнопки ── */
 async function onCallback(C, q) {
-  const data = q.data || '';
   const answer = (t) => tg(C, 'answerCallbackQuery', { callback_query_id: q.id, text: t });
-  if (data.startsWith('d:') && q.message && q.message.chat.type === 'private') {
-    const district = districtOf(C, data.slice(2));
-    if (!district) return answer();
-    await run(C, 'UPDATE users SET district = ? WHERE id = ?', district, q.from.id);
-    const user = await getUser(C, q.from.id);
-    if (!user || isBanned(user)) return answer();
-    await tg(C, 'editMessageText', { chat_id: q.from.id, message_id: q.message.message_id, parse_mode: 'HTML', text: fill(T[langOf(user.lang)].district, { d: esc(district) }) });
-    await answer();
-    const waiting = await all(C, 'SELECT message_id FROM pending WHERE user_id = ? ORDER BY message_id', q.from.id);
-    await run(C, 'DELETE FROM pending WHERE user_id = ?', q.from.id);
-    for (const w of waiting) await relayToGroup(C, user, { message_id: w.message_id });
-    return;
-  }
-  const mo = data.match(/^o:(\d+):(take|done|cancel|reopen)$/);
-  if (!mo || !q.message) return answer();
+  if (!q.message) return answer();
+  if (q.message.chat.type === 'private') return onBuyerButton(C, q, answer);
+  const mo = (q.data || '').match(/^o:(\d+):(take|done|cancel|reopen)$/);
+  if (!mo) return answer();
   const order = await one(C, 'SELECT * FROM orders WHERE id = ?', Number(mo[1]));
   const group = order && await getGroup(C, order.district);
   if (!order || !group || group.chat_id !== q.message.chat.id) return answer('Заказ не найден');
   if (!(await isStaff(C, q.message.chat.id, q))) return answer('Только администраторы группы');
-  const who = staffName(q);
   const act = mo[2];
-  const allowed = {
-    take: ['new'], done: ['new', 'taken'], cancel: ['new', 'taken'], reopen: ['done', 'cancelled'],
-  };
-  if (!allowed[act].includes(order.status)) return answer(`Заказ уже ${STATUS[order.status].label}${order.staff ? ` (${order.staff})` : ''}`);
-  if (act === 'take' && order.staff && order.staff !== who) return answer(`Уже взял(а) ${order.staff}`);
+  const was = order.status;
+  // «✅ Выдан» и «❌ Отмена» — только у взятого заказа: сначала «🙋 Беру»
+  const from = { take: ['new'], done: ['taken'], cancel: ['taken'], reopen: ['done', 'cancelled'] }[act];
   const next = { take: 'taken', done: 'done', cancel: 'cancelled', reopen: 'taken' }[act];
-  const wiped = await setStatus(C, order, next, who, group);
-  if (wiped) return answer('✅ Выдан. Переписка у покупателя удалена');
-  if (act === 'take') {
-    return answer(await askBuyer(C, order, group) ? '🙋 Заказ ваш. Бот спросил покупателя: где, когда, как оплатит' : '🙋 Заказ ваш. ⚠️ Вопросы покупателю не доставлены');
+  // «Беру» и «Вернуть в работу» записывают заказ на нажавшего, «Выдан» и «Отмена» оставляют того, кто брал
+  const staff = next === 'taken' || !order.staff ? staffName(q) : order.staff;
+  const res = from.includes(was) && await setStatus(C, order, next, staff, group);
+  if (!res) { // из этого статуса так нельзя — или другой менеджер нажал раньше
+    const now = (await one(C, 'SELECT status, staff FROM orders WHERE id = ?', order.id)) || order;
+    return answer(now.status === 'new' ? 'Сначала нажмите «🙋 Беру»' : `Заказ уже ${STATUS[now.status].label}${now.staff ? ` (${now.staff})` : ''}`);
   }
-  return answer({ taken: '🙋 Заказ ваш', done: '✅ Выдан', cancelled: '❌ Отменён' }[next]);
+  if (res.wiped) return answer('✅ Выдан. Переписка у покупателя удалена');
+  if (act === 'done') return answer('✅ Выдан');
+  if (act === 'take') return answer(`🙋 Заказ ваш. ${TAKE_NOTE[await askBuyer(C, order, group)]}`);
+  // Отмену и возврат отменённого покупатель узнаёт от бота. Возврат выданного — нет: у него переписка уже удалена.
+  const head = act === 'cancel' ? '❌ Отменён' : '↩️ Снова в работе, заказ ваш';
+  if (was === 'done') return answer(head);
+  const sent = await notifyBuyer(C, order, group, act === 'cancel' ? 'cancelled' : 'reopened');
+  return answer(`${head}. ${sent.id ? 'Бот сообщил покупателю' : sent.why === 'blocked' ? '⚠️ Покупатель заблокировал бота' : 'Покупателю не сообщили'}`);
 }
 
-async function setStatus(C, order, status, who, group, user) {
-  order.status = status;
-  if (status === 'taken' || !order.staff) order.staff = who;
-  order.updated_at = C.now;
-  await run(C, 'UPDATE orders SET status = ?, staff = ?, updated_at = ? WHERE id = ?', status, order.staff, C.now, order.id);
+// Кнопки в чате покупателя: выбор района и «❌ Отменить заказ» в напоминании
+async function onBuyerButton(C, q, answer) {
+  const data = q.data || '';
+  const user = await getUser(C, q.from.id);
+  if (!user || isBanned(user)) return answer();
+  const L = T[langOf(user.lang)];
+  const msg = { chat_id: user.id, message_id: q.message.message_id };
+  if (data.startsWith('d:')) {
+    const district = districtOf(C, data.slice(2));
+    if (!district) return answer();
+    await run(C, 'UPDATE users SET district = ? WHERE id = ?', district, user.id);
+    user.district = district;
+    await tg(C, 'editMessageText', { ...msg, parse_mode: 'HTML', text: fill(L.district, { d: esc(district) }) });
+    await answer();
+    const waiting = await all(C, 'SELECT message_id FROM pending WHERE user_id = ? ORDER BY message_id', user.id);
+    await run(C, 'DELETE FROM pending WHERE user_id = ?', user.id);
+    for (const w of waiting) await relayToGroup(C, user, { message_id: w.message_id });
+    return;
+  }
+  const mx = data.match(/^x:(\d+)$/);
+  if (!mx) return answer();
+  const order = await one(C, 'SELECT * FROM orders WHERE id = ? AND user_id = ?', Number(mx[1]), user.id);
+  const group = order && await getGroup(C, order.district);
+  const res = group && ['new', 'taken'].includes(order.status) && await setStatus(C, order, 'cancelled', 'покупатель', group, user);
+  if (!res) { // заказ уже выдан или отменён — кнопка больше не нужна
+    await tg(C, 'editMessageReplyMarkup', msg);
+    return answer(L.closed);
+  }
+  await tg(C, 'editMessageText', { ...msg, parse_mode: 'HTML', text: fill(L.cancelled, { n: orderNo(order.id) }), reply_markup: shopButton(C, L) });
+  await touch(C, user.id);
+  await answer();
+  await groupSend(C, group.chat_id, 'sendMessage', {
+    chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
+    text: `❌ Покупатель сам отменил заказ <b>№${orderNo(order.id)}</b> — кнопкой в напоминании.`,
+    reply_parameters: order.card_msg ? { message_id: order.card_msg, allow_sending_without_reply: true } : undefined,
+  });
+}
+
+// Статус меняется, только если заказ всё ещё в том статусе, в каком его прочитали: если двое нажали одновременно,
+// сработает одно нажатие. Возвращает null, если кто-то успел раньше, иначе { wiped } — удалена ли переписка у покупателя.
+async function setStatus(C, order, status, staff, group, user) {
+  const r = await run(C, 'UPDATE orders SET status = ?, staff = ?, updated_at = ? WHERE id = ? AND status = ?',
+    status, staff, C.now, order.id, order.status);
+  if (!r.meta || !r.meta.changes) return null;
+  Object.assign(order, { status, staff, updated_at: C.now });
   user ||= await getUser(C, order.user_id);
   const thread = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', order.user_id, order.district);
   const card = orderCard(C, order, user);
@@ -814,38 +876,63 @@ async function setStatus(C, order, status, who, group, user) {
   }
   const last = await lastOrder(C, order.user_id, order.district);
   if (last && last.id === order.id) await renameTopic(C, user, group);
-  if (status !== 'done') return false;
+  if (status !== 'done') return { wiped: false };
   const open = await one(C, `SELECT COUNT(*) AS n FROM orders WHERE user_id = ? AND status IN ('new', 'taken')`, order.user_id);
-  if (open.n) return false; // у покупателя есть другой невыданный заказ — переписка ещё нужна
+  if (open.n) return { wiped: false }; // у покупателя есть другой невыданный заказ — переписка ещё нужна
   await wipeChat(C, order.user_id);
-  return true;
+  return { wiped: true };
 }
 
 // «🙋 Беру»: бот сам пишет покупателю, что заказ взят, и спрашивает, где и когда забрать и как оплатит —
 // чтобы не тянуть переписку. В теме покупателя остаётся заметка (если темы ещё нет — появится вместе с ней).
-// Если менеджер сначала ответил сам (первый ответ тоже берёт заказ), бот ничего не пишет.
+// Бот ничего не пишет, если менеджер сначала ответил сам (первый ответ тоже берёт заказ) или у покупателя
+// уже есть заказ в работе — разговор и так идёт, второй раз те же вопросы ни к чему.
 const ASK_NOTE = '🤖 Бот написал покупателю, что заказ взят в работу, и спросил: где забрать, во сколько и как оплатит.';
 
+// Что видит менеджер после «🙋 Беру»
+const TAKE_NOTE = {
+  asked: 'Бот спросил покупателя: где, когда, как оплатит',
+  busy: 'У покупателя уже есть заказ в работе — второй раз бот не спрашивает',
+  banned: 'Покупатель заблокирован — бот ему не пишет',
+  blocked: '⚠️ Покупатель заблокировал бота — вопросы не доставлены',
+  failed: '⚠️ Вопросы покупателю не доставлены',
+};
+
 async function askBuyer(C, order, group) {
+  const other = await one(C, `SELECT id FROM orders WHERE user_id = ? AND district = ? AND status = 'taken' AND id != ? LIMIT 1`,
+    order.user_id, order.district, order.id);
+  if (other) return 'busy';
   const user = await getUser(C, order.user_id);
-  if (!user || isBanned(user)) return false;
-  const r = await tg(C, 'sendMessage', {
-    chat_id: user.id, parse_mode: 'HTML', protect_content: true,
-    text: fill(T[langOf(user.lang)].taken, { n: orderNo(order.id) }),
-  });
-  if (!r.ok) {
-    if (r.error_code === 403) await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', user.id);
-    return false;
-  }
-  await track(C, user.id, r.result.message_id, group.chat_id, null);
-  await touch(C, user.id);
+  const sent = await tellBuyer(C, user, { text: fill(T[langOf(user && user.lang)].taken, { n: orderNo(order.id) }) }, group.chat_id);
+  if (!sent.id) return sent.why;
   await run(C, 'UPDATE orders SET asked_at = ? WHERE id = ?', C.now, order.id); // для напоминания, если покупатель промолчит
   const topic = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, order.district);
   if (topic) {
     await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: topic.thread_id, text: ASK_NOTE },
-      'relay', `${user.id}:${r.result.message_id}`);
+      'relay', `${user.id}:${sent.id}`);
   }
-  return true;
+  return 'asked';
+}
+
+// Отмена и возврат в работу: сообщаем покупателю (к отмене — кнопка магазина, чтобы оформить заново)
+async function notifyBuyer(C, order, group, key) {
+  const user = await getUser(C, order.user_id);
+  const L = T[langOf(user && user.lang)];
+  return tellBuyer(C, user, { text: fill(L[key], { n: orderNo(order.id) }), reply_markup: key === 'cancelled' ? shopButton(C, L) : undefined }, group.chat_id);
+}
+
+// Пишем покупателю от имени бота и запоминаем сообщение — оно удалится вместе с перепиской.
+// Возвращает { id } или { why }: 'banned' — заблокирован у нас, 'blocked' — заблокировал бота, 'failed' — другая ошибка.
+async function tellBuyer(C, user, payload, groupChat) {
+  if (!user || isBanned(user)) return { why: 'banned' };
+  const r = await tg(C, 'sendMessage', { chat_id: user.id, parse_mode: 'HTML', protect_content: true, ...payload });
+  if (!r.ok) {
+    if (r.error_code === 403) await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', user.id);
+    return { why: r.error_code === 403 ? 'blocked' : 'failed' };
+  }
+  await track(C, user.id, r.result.message_id, groupChat, null); // ответ покупателя на это сообщение уйдёт в ту же группу
+  await touch(C, user.id);
+  return { id: r.result.message_id };
 }
 
 /* ── Заказы из магазина ── */
@@ -889,12 +976,17 @@ function topicLink(group, thread) {
   return `https://t.me/c/${id}/${thread}`;
 }
 
+// «✅ Выдан» и «❌ Отмена» — только у взятого заказа: у нового одна кнопка «🙋 Беру»
 function orderButtons(order, group, thread) {
   const b = (t, a) => ({ text: t, callback_data: `o:${order.id}:${a}` });
-  const rows = order.status === 'new' ? [[b('🙋 Беру', 'take'), b('✅ Выдан', 'done')], [b('❌ Отмена', 'cancel')]]
-    : order.status === 'taken' ? [[b('✅ Выдан', 'done'), b('❌ Отмена', 'cancel')]]
-      : [[b('↩️ Вернуть в работу', 'reopen')]];
-  if (thread) rows[rows.length - 1].push({ text: '💬 Открыть чат', url: topicLink(group, thread) });
+  const row = order.status === 'new' ? [b('🙋 Беру', 'take')]
+    : order.status === 'taken' ? [b('✅ Выдан', 'done'), b('❌ Отмена', 'cancel')]
+      : [b('↩️ Вернуть в работу', 'reopen')];
+  const rows = [row];
+  if (thread) {
+    const chat = { text: '💬 Открыть чат', url: topicLink(group, thread) };
+    if (row.length > 1) rows.push([chat]); else row.push(chat); // три кнопки в ряд на телефоне не помещаются
+  }
   return { inline_keyboard: rows };
 }
 
@@ -1020,10 +1112,11 @@ async function sendStats(C, m, group, args) {
 }
 
 async function sendClients(C, m, group) {
+  // покупатели района: кто писал (есть тема) или заказывал (тема появляется, только когда покупатель напишет)
   const rows = await all(C, `SELECT u.*, COUNT(o.id) AS orders, SUM(o.total) AS spent, MAX(o.updated_at) AS last_order
-    FROM users u JOIN topics t ON t.user_id = u.id AND t.district = ?
-    LEFT JOIN orders o ON o.user_id = u.id AND o.status = 'done' AND o.district = ?
-    GROUP BY u.id ORDER BY last_order DESC, u.last_seen DESC`, group.district, group.district);
+    FROM users u LEFT JOIN orders o ON o.user_id = u.id AND o.status = 'done' AND o.district = ?
+    WHERE u.id IN (SELECT user_id FROM topics WHERE district = ? UNION SELECT user_id FROM orders WHERE district = ?)
+    GROUP BY u.id ORDER BY last_order DESC, u.last_seen DESC`, group.district, group.district, group.district);
   if (!rows.length) return reply(C, m, 'Пока нет покупателей.');
   const csv = toCsv([
     ['ID', 'Ник', 'Имя', 'Язык', 'Выданных заказов', 'Сумма, zł', 'Последний заказ', 'Первый вход', 'Последний вход', 'Статус'],
@@ -1101,27 +1194,25 @@ async function wipeChat(C, userId) {
 
 const dur = (min) => (min % 60 ? `${min} мин` : `${min / 60} ч`);
 
-// Покупатель не ответил на вопросы бота за ANSWER_REMIND_MIN минут — один раз спрашиваем, актуален ли заказ,
-// и сообщаем менеджерам в «Заказы»
+// Покупатель не ответил на вопросы бота за ANSWER_REMIND_MIN минут — один раз спрашиваем, актуален ли заказ
+// (с кнопкой «❌ Отменить заказ»), и сообщаем менеджерам в «Заказы»
 async function nudgeBuyers(C) {
   if (!C.cfg.answerMin) return;
   const rows = await all(C, `SELECT * FROM orders WHERE status = 'taken' AND asked_at IS NOT NULL AND asked_at < ?
     AND answered_at IS NULL AND nudged_at IS NULL LIMIT 10`, C.now - C.cfg.answerMin * 60e3);
   for (const o of rows) {
     await run(C, 'UPDATE orders SET nudged_at = ? WHERE id = ?', C.now, o.id); // только один раз, даже если не дошло
-    const user = await getUser(C, o.user_id);
-    if (!user || isBanned(user)) continue;
-    const r = await tg(C, 'sendMessage', { chat_id: user.id, parse_mode: 'HTML', protect_content: true, text: fill(T[langOf(user.lang)].nudge, { n: orderNo(o.id) }) });
-    if (!r.ok) {
-      if (r.error_code === 403) await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', user.id);
-      continue;
-    }
-    await track(C, user.id, r.result.message_id);
     const group = await getGroup(C, o.district);
     if (!group) continue;
+    const user = await getUser(C, o.user_id);
+    const L = T[langOf(user && user.lang)];
+    const sent = await tellBuyer(C, user, { text: fill(L.nudge, { n: orderNo(o.id) }),
+      reply_markup: { inline_keyboard: [[{ text: L.cancelBtn, callback_data: `x:${o.id}` }]] } }, group.chat_id);
+    const what = sent.id ? 'бот напомнил ему' : sent.why === 'blocked' ? 'напомнить не получилось: он заблокировал бота' : null;
+    if (!what) continue;
     await groupSend(C, group.chat_id, 'sendMessage', {
       chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
-      text: `⏰ Заказ <b>№${orderNo(o.id)}</b>: покупатель не ответил на вопросы за ${dur(C.cfg.answerMin)} — бот напомнил ему.`,
+      text: `⏰ Заказ <b>№${orderNo(o.id)}</b>: покупатель не ответил на вопросы за ${dur(C.cfg.answerMin)} — ${what}.`,
       reply_parameters: o.card_msg ? { message_id: o.card_msg, allow_sending_without_reply: true } : undefined,
     });
   }
