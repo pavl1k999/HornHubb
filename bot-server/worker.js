@@ -689,25 +689,19 @@ async function refreshHelp(C) {
   const text = helpText(C);
   const hash = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(text)))).slice(0, 16);
   if (await getMeta(C, 'help_hash') === hash) return;
-  const me = await botUser(C);
   for (const g of await all(C, 'SELECT * FROM groups')) {
-    let id = Number(await getMeta(C, `help:${g.chat_id}`)) || 0;
-    if (!id) { // группа подключена до того, как бот стал запоминать памятку, — ищем её среди закреплённых
-      const chat = await tg(C, 'getChat', { chat_id: g.chat_id });
-      const pin = chat.ok && chat.result.pinned_message;
-      if (pin && pin.from && pin.from.id === me.id && /Как здесь работать/.test(pin.text || '')) id = pin.message_id;
-    }
-    if (id) {
-      const r = await tg(C, 'editMessageText', { chat_id: g.chat_id, message_id: id, parse_mode: 'HTML', text });
-      if (!r.ok && !/not modified/i.test(r.description || '')) {
-        if (!/not found|MESSAGE_ID_INVALID|can't be edited/i.test(r.description || '')) return; // попробуем через минуту
-        id = 0;
-      }
+    // Номер памятки бот запоминает при подключении группы. В группах, подключённых раньше, памятка —
+    // первое сообщение после создания темы «Заказы» (getChat закреплённые в темах не показывает).
+    let id = Number(await getMeta(C, `help:${g.chat_id}`)) || g.orders_thread + 1;
+    const r = await tg(C, 'editMessageText', { chat_id: g.chat_id, message_id: id, parse_mode: 'HTML', text });
+    if (!r.ok && !/not modified/i.test(r.description || '')) {
+      if (!/not found|MESSAGE_ID_INVALID|can't be edited/i.test(r.description || '')) return; // попробуем через минуту
+      id = 0; // памятку удалили — пришлём новую
     }
     if (!id) {
-      const r = await tg(C, 'sendMessage', { chat_id: g.chat_id, message_thread_id: g.orders_thread, parse_mode: 'HTML', text });
-      if (!r.ok) return;
-      id = r.result.message_id;
+      const sent = await tg(C, 'sendMessage', { chat_id: g.chat_id, message_thread_id: g.orders_thread, parse_mode: 'HTML', text });
+      if (!sent.ok) return;
+      id = sent.result.message_id;
       await tg(C, 'pinChatMessage', { chat_id: g.chat_id, message_id: id, disable_notification: true });
     }
     await setMeta(C, `help:${g.chat_id}`, id);
