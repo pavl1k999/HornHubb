@@ -1250,6 +1250,10 @@ img { display: block; max-width: 100%; }
   resize: none; outline: none;
 }
 .modal-actions { display: grid; gap: 8px; margin-top: 12px; }
+.intro-list { gap: 12px; margin-bottom: 16px; }
+.intro-list li { font-size: 15px; line-height: 1.45; color: var(--text-2); }
+.intro-list li::before { margin-top: 1px; }
+#introModal.is-news .intro-list li::before { content: '✦'; font-size: 11px; }
 
 /* ── Toast ────────────────────────────────────────────── */
 .toast {

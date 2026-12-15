@@ -284,6 +284,17 @@ const I18N = {
     contactAdmin: 'Написать консультанту', unavailable: 'Нет в наличии — не войдёт в заказ',
     contactTitle: 'Написать консультанту', contactText: 'Теперь можно просто написать боту в чат — сообщение сразу придёт менеджерам.',
     contactGo: 'Перейти в чат', contactOk: 'Понятно',
+    newsTitle: 'Что нового в магазине',
+    news1: 'Заказ теперь уходит сразу: нажмите «Отправить заказ» — его получит менеджер вашего района. Копировать и пересылать ничего не нужно.',
+    news2: 'Подтверждение придёт в чат с ботом. Там же менеджер напишет вам и уточнит, во сколько вы заберёте заказ. Оплата — только наличными.',
+    news3: 'Есть вопрос? Нажмите «Написать консультанту» или просто напишите боту в чат.',
+    news4: 'Новый район — Ursus.',
+    howtoTitle: 'Как оформить заказ',
+    howto1: 'Добавьте вкусы в корзину.',
+    howto2: 'В корзине нажмите «Оформить заказ», затем «Отправить заказ» — его сразу получит менеджер вашего района.',
+    howto3: 'Подтверждение придёт в чат с ботом. Там же менеджер напишет вам — договоритесь, во сколько заберёте заказ. Оплата — только наличными.',
+    howto4: 'Есть вопрос? Нажмите «Написать консультанту» или просто напишите боту в чат.',
+    introOk: 'Понятно',
     orderTitle: 'Ваш заказ', orderNo: 'Заказ', step1: 'Нажмите «Отправить» — откроется чат с консультантом.',
     step2: 'Текст заказа уже скопирован. Если он не подставился сам — просто вставьте его в сообщение.',
     sendTelegram: 'Отправить в Telegram', copy: 'Скопировать текст', copied: 'Заказ скопирован ✅',
@@ -333,6 +344,17 @@ const I18N = {
     contactAdmin: 'Написати консультанту', unavailable: 'Немає в наявності — не увійде в замовлення',
     contactTitle: 'Написати консультанту', contactText: 'Тепер можна просто написати боту в чат — повідомлення одразу прийде менеджерам.',
     contactGo: 'Перейти в чат', contactOk: 'Зрозуміло',
+    newsTitle: 'Що нового в магазині',
+    news1: 'Замовлення тепер надсилається одразу: натисніть «Надіслати замовлення» — його отримає менеджер вашого району. Нічого копіювати й пересилати не потрібно.',
+    news2: 'Підтвердження прийде в чат із ботом. Там же менеджер напише вам і уточнить, о котрій ви заберете замовлення. Оплата — лише готівкою.',
+    news3: 'Є питання? Натисніть «Написати консультанту» або просто напишіть боту в чат.',
+    news4: 'Новий район — Ursus.',
+    howtoTitle: 'Як оформити замовлення',
+    howto1: 'Додайте смаки до кошика.',
+    howto2: 'У кошику натисніть «Оформити замовлення», потім «Надіслати замовлення» — його одразу отримає менеджер вашого району.',
+    howto3: 'Підтвердження прийде в чат із ботом. Там же менеджер напише вам — домовтеся, о котрій заберете замовлення. Оплата — лише готівкою.',
+    howto4: 'Є питання? Натисніть «Написати консультанту» або просто напишіть боту в чат.',
+    introOk: 'Зрозуміло',
     orderTitle: 'Ваше замовлення', orderNo: 'Замовлення', step1: 'Натисніть «Надіслати» — відкриється чат з консультантом.',
     step2: 'Текст замовлення вже скопійовано. Якщо він не підставився сам — просто вставте його в повідомлення.',
     sendTelegram: 'Надіслати в Telegram', copy: 'Скопіювати текст', copied: 'Замовлення скопійовано ✅',
@@ -382,6 +404,17 @@ const I18N = {
     contactAdmin: 'Message consultant', unavailable: 'Out of stock — won’t be ordered',
     contactTitle: 'Message consultant', contactText: 'You can now simply write to the bot in the chat — your message goes straight to our managers.',
     contactGo: 'Go to chat', contactOk: 'Got it',
+    newsTitle: 'What’s new in the shop',
+    news1: 'Orders now go straight through: tap “Send order” and the manager of your district gets it. No need to copy or forward anything.',
+    news2: 'A confirmation will appear in the chat with the bot. The manager will write to you there to agree on when you pick up the order. Cash only.',
+    news3: 'Got a question? Tap “Message consultant” or just write to the bot in the chat.',
+    news4: 'New district — Ursus.',
+    howtoTitle: 'How to place an order',
+    howto1: 'Add flavors to the cart.',
+    howto2: 'In the cart tap “Checkout”, then “Send order” — the manager of your district gets it right away.',
+    howto3: 'A confirmation will appear in the chat with the bot. The manager will write to you there — agree on when you pick up the order. Cash only.',
+    howto4: 'Got a question? Tap “Message consultant” or just write to the bot in the chat.',
+    introOk: 'Got it',
     orderTitle: 'Your order', orderNo: 'Order', step1: 'Tap “Send” — a chat with the consultant will open.',
     step2: 'The order text is already copied. If it isn’t filled in automatically, just paste it into the message.',
     sendTelegram: 'Send via Telegram', copy: 'Copy text', copied: 'Order copied ✅',
@@ -819,7 +852,8 @@ let cart = loadCart();
 const favorites = loadFavorites();
 
 const ui = {
-  overlay: null,   // 'drawer' | 'sheet' | 'order'
+  overlay: null,   // 'drawer' | 'sheet' | 'order' | 'gate' | 'contact' | 'intro'
+  introAfterGate: false, // новый покупатель: «Как оформить заказ» — сразу после выбора района
   sheetId: null,
   order: null,
   sending: false,  // заказ уходит на сервер бота
@@ -849,9 +883,10 @@ const els = {
   drawer: $('drawer'), backdrop: $('backdrop'),
   sheet: $('sheet'), sheetBody: $('sheetBody'),
   order: $('orderModal'), orderMeta: $('orderMeta'), orderText: $('orderText'), contact: $('contactModal'),
+  intro: $('introModal'), introTitle: $('introTitle'), introList: $('introList'),
   toast: $('toast'),
 };
-const overlays = { drawer: els.drawer, sheet: els.sheet, order: els.order, gate: els.gate, contact: els.contact };
+const overlays = { drawer: els.drawer, sheet: els.sheet, order: els.order, gate: els.gate, contact: els.contact, intro: els.intro };
 
 /* ── Утилиты ──────────────────────────────────────────── */
 function t(key, vars) {
@@ -1647,6 +1682,7 @@ function closeOverlay() {
   els.backdrop.classList.remove('is-open');
   document.body.classList.remove('lock');
   if (ui.overlay === 'sheet') ui.sheetId = null;
+  if (ui.overlay === 'intro') markIntroSeen();
   ui.overlay = null;
   syncBackButton();
 }
@@ -2033,6 +2069,44 @@ function prepareBotMode() {
   els.order.querySelector('[data-action="copy-order"]').hidden = true;
 }
 
+/* ── Окно при входе: «Что нового» или «Как оформить заказ» ─ */
+// Кто уже заходил в магазин (район сохранён с прошлого раза) — видит, что изменилось.
+// Новый покупатель — как оформить заказ, сразу после выбора района. Окно показывается один раз:
+// отметка хранится в магазине и в облаке Telegram. Новая версия «Что нового» — поменяйте INTRO_SEEN.
+const INTRO_SEEN = '2026-12';
+const INTRO_ITEMS = { news: ['news1', 'news2', 'news3', 'news4'], howto: ['howto1', 'howto2', 'howto3', 'howto4'] };
+
+function introSeen(done) {
+  if (storage.get('intro') === INTRO_SEEN) { done(true); return; }
+  if (!tgVersion('6.9') || !tg.CloudStorage) { done(false); return; }
+  let finished = false;
+  const finish = (seen) => {
+    if (finished) return;
+    finished = true;
+    if (seen) storage.set('intro', INTRO_SEEN);
+    done(seen);
+  };
+  setTimeout(() => finish(false), 1500);
+  try { tg.CloudStorage.getItem('intro', (err, value) => finish(!err && value === INTRO_SEEN)); } catch { finish(false); }
+}
+
+function markIntroSeen() {
+  storage.set('intro', INTRO_SEEN);
+  if (tgVersion('6.9')) try { tg.CloudStorage.setItem('intro', INTRO_SEEN); } catch {}
+}
+
+function showIntro(kind) {
+  if (!botMode()) return; // тексты — про заказ через бота
+  introSeen((seen) => {
+    if (seen || ui.overlay) return; // покупатель уже открыл что-то другое — покажем в следующий раз
+    els.intro.classList.toggle('is-news', kind === 'news');
+    els.introTitle.dataset.i18n = `${kind}Title`;
+    els.introTitle.textContent = t(`${kind}Title`);
+    els.introList.innerHTML = INTRO_ITEMS[kind].map((k) => `<li data-i18n="${k}">${esc(t(k))}</li>`).join('');
+    openOverlay('intro');
+  });
+}
+
 /* ── Район доставки ───────────────────────────────────── */
 // Кнопки создаются один раз, дальше только переключаем состояние — так не теряется фокус
 function renderDistricts() {
@@ -2094,7 +2168,10 @@ function setDistrict(district) {
   saveDistrictToCloud(district);
   clearDistrictError();
   haptic.select();
-  if (ui.overlay === 'gate') closeOverlay();
+  if (ui.overlay === 'gate') {
+    closeOverlay();
+    if (ui.introAfterGate) { ui.introAfterGate = false; showIntro('howto'); }
+  }
   if (prev !== district) {
     renderAll(); // цены зависят от района
     helloBot();
@@ -2282,7 +2359,10 @@ function startShop() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Date.now() - catalogInfo.checkedAt > 2 * 60 * 1000) refreshFromSheet();
   });
-  if (state.district) helloBot();
+  if (state.district) {
+    helloBot();
+    safely(() => showIntro('news')); // район сохранён с прошлого раза — покупатель здесь не впервые
+  }
   // Окно выбора района — только если район ещё не выбран (обычно при первом входе)
   if (!state.district) {
     loadDistrictFromCloud((saved) => {
@@ -2292,7 +2372,9 @@ function startShop() {
         storage.set('district', saved);
         renderAll();
         helloBot();
+        safely(() => showIntro('news'));
       } else {
+        ui.introAfterGate = true;
         safely(openDistrictGate);
       }
     });

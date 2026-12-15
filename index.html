@@ -15,7 +15,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Unbounded:wght@600;800&display=swap" rel="stylesheet">
   <!-- ?v= — версия файлов: меняйте её, когда меняете вместе index.html и js/css,
        иначе Telegram может взять старый файл из кэша -->
-  <link rel="stylesheet" href="css/style.css?v=2026-12-14-7">
+  <link rel="stylesheet" href="css/style.css?v=2026-12-14-8">
 </head>
 <body>
 
@@ -340,6 +340,24 @@
   </div>
 </div>
 
+<!-- При входе: «Что нового» (кто уже заходил в магазин) или «Как оформить заказ» (новый покупатель) -->
+<div class="modal" id="introModal" role="dialog" aria-modal="true" aria-labelledby="introTitle" inert aria-hidden="true">
+  <div class="modal-card">
+    <div class="modal-head">
+      <div class="modal-title" id="introTitle"></div>
+      <button class="icon-btn" data-action="close" data-i18n-aria="close">
+        <svg class="ic"><use href="#i-x"/></svg>
+      </button>
+    </div>
+    <ol class="order-steps intro-list" id="introList"></ol>
+    <div class="modal-actions">
+      <button class="btn btn-primary btn-lg" data-action="close">
+        <span data-i18n="introOk"></span>
+      </button>
+    </div>
+  </div>
+</div>
+
 <!-- Оформление заказа -->
 <div class="modal" id="orderModal" role="dialog" aria-modal="true" inert aria-hidden="true">
   <div class="modal-card">
@@ -393,6 +411,6 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="js/app.js?v=2026-12-14-7"></script>
+<script src="js/app.js?v=2026-12-14-8"></script>
 </body>
 </html>
