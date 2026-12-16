@@ -166,6 +166,7 @@ export default {
     if (!env.BOT_TOKEN || !env.DB) return;
     const C = await context(env, ctx);
     await safe(() => purgeOrders(C));
+    await safe(() => checkTopics(C));
     await safe(() => flushOutbox(C));
     await safe(() => watchWebhook(C));
     await safe(() => cleanChats(C));
@@ -1326,9 +1327,11 @@ async function purgeOrders(C) {
       const t = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', userId, g.district);
       if (!t) continue;
       const r = await tg(C, 'deleteForumTopic', { chat_id: g.chat_id, message_thread_id: t.thread_id });
-      if (r.ok || TOPIC_GONE.test(r.description || '')) {
+      // «ветки нет» — проверяем, правда ли её уже удалили (а не Telegram отказал по-другому)
+      const gone = !r.ok && TOPIC_GONE.test(r.description || '') && !(await topicExists(C, g.chat_id, t.thread_id));
+      if (r.ok || gone) {
         await run(C, 'DELETE FROM topics WHERE user_id = ? AND district = ?', userId, g.district);
-        report.topics[`${g.district}:${t.thread_id}`] = 'удалена';
+        report.topics[`${g.district}:${t.thread_id}`] = r.ok ? 'удалена' : 'её уже не было';
       } else { // ветку удалить не дали (нужно право «Удаление сообщений») — убираем хотя бы карточки с кнопками
         await drop(g.chat_id, mine.filter((o) => o.user_id === userId && o.topic_msg).map((o) => o.topic_msg));
         report.topics[`${g.district}:${t.thread_id}`] = r.description || 'ошибка';
@@ -1349,6 +1352,33 @@ async function purgeOrders(C) {
     try { await run(C, "DELETE FROM sqlite_sequence WHERE name = 'orders'"); report.numbering = `с №${orderNo(1)}`; } catch (e) { report.numbering = String(e); }
   }
   await setMeta(C, 'purge', JSON.stringify({ ...report, done: C.now }));
+}
+
+// Есть ли ветка в группе. Просим убрать у ветки значок-эмодзи (у веток, которые создаёт бот, его нет — ничего
+// не меняется), и Telegram отвечает: «не изменилось» — ветка есть, «нет такой» — удалена.
+// Правка совсем без изменений не годится: на неё Telegram отвечает «готово», даже не проверяя ветку.
+async function topicExists(C, chatId, thread) {
+  const r = await tg(C, 'editForumTopic', { chat_id: chatId, message_thread_id: thread, icon_custom_emoji_id: '' }, 0);
+  return r.ok || !TOPIC_GONE.test(r.description || '');
+}
+
+// Проверка веток (разово, по записи в базе): meta topiccheck = {"topics": [[chat_id, thread], …]}.
+// Ответ — в том же meta: есть ли каждая ветка и какие права у бота в этих группах.
+async function checkTopics(C) {
+  const raw = await getMeta(C, 'topiccheck');
+  let job = null;
+  try { job = JSON.parse(raw); } catch (e) { /* нет задания */ }
+  if (!job || job.done || !Array.isArray(job.topics)) return;
+  const claim = await run(C, "UPDATE meta SET v = ? WHERE k = 'topiccheck' AND v = ?", JSON.stringify({ ...job, done: C.now }), raw);
+  if (!claim.meta || !claim.meta.changes) return;
+  const out = {};
+  for (const [chat, thread] of job.topics.slice(0, 20)) out[`${chat}:${thread}`] = (await topicExists(C, chat, thread)) ? 'есть' : 'нет';
+  const me = await botUser(C);
+  for (const chat of new Set(job.topics.slice(0, 20).map(([c]) => c))) {
+    const m = await tg(C, 'getChatMember', { chat_id: chat, user_id: me.id });
+    out[`права ${chat}`] = m.ok ? `${m.result.status}; удалять сообщения: ${m.result.can_delete_messages ? 'да' : 'нет'}; темы: ${m.result.can_manage_topics ? 'да' : 'нет'}` : m.description;
+  }
+  await setMeta(C, 'topiccheck', JSON.stringify({ ...job, done: C.now, out }));
 }
 
 /* ── Сообщение всем: ветка «📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!» ──────────────── */
