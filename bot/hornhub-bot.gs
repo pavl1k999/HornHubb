@@ -20,9 +20,30 @@ const ALLOWED_LANGS = ['uk', 'ru', 'en'];
 const SHOP_URL = 'https://pavl1k999.github.io/HornHubb/';
 // Готовое сообщение «магазин открыт» — каждому на языке его Telegram (украинский, английский, остальным — русский)
 const SHOP_OPEN_MSG = {
-  ru: { text: '✅ Технические работы окончились — магазин открыт!\n\nМагазин открывается только в Telegram: нажмите кнопку ниже.', button: '🛍 Открыть магазин' },
-  uk: { text: '✅ Технічні роботи закінчилися — магазин відкритий!\n\nМагазин відкривається тільки в Telegram: натисніть кнопку нижче.', button: '🛍 Відкрити магазин' },
-  en: { text: '✅ Maintenance is over — the shop is open!\n\nThe shop opens only in Telegram: tap the button below.', button: '🛍 Open the shop' },
+  ru: { text: '✅ Технические работы окончились — магазин снова открыт!\n\n' +
+      'Что нового:\n' +
+      '• Заказ теперь уходит сразу: нажмите «Отправить заказ» — его получит менеджер вашего района. Копировать и пересылать ничего не нужно.\n' +
+      '• Подтверждение придёт сюда, в чат с ботом. Здесь же менеджер напишет вам и уточнит, во сколько вы заберёте заказ.\n' +
+      '• Оплата — только наличными.\n' +
+      '• Новый район — Ursus.\n\n' +
+      '🛍 Магазин — кнопка ниже (открывается только в Telegram).\n' +
+      '💬 Вопрос менеджеру — просто напишите сюда.', button: '🛍 Открыть магазин' },
+  uk: { text: '✅ Технічні роботи закінчилися — магазин знову відкритий!\n\n' +
+      'Що нового:\n' +
+      '• Замовлення тепер надсилається одразу: натисніть «Надіслати замовлення» — його отримає менеджер вашого району. Нічого копіювати й пересилати не потрібно.\n' +
+      '• Підтвердження прийде сюди, в чат із ботом. Тут же менеджер напише вам і уточнить, о котрій ви заберете замовлення.\n' +
+      '• Оплата — лише готівкою.\n' +
+      '• Новий район — Ursus.\n\n' +
+      '🛍 Магазин — кнопка нижче (відкривається тільки в Telegram).\n' +
+      '💬 Питання менеджеру — просто напишіть сюди.', button: '🛍 Відкрити магазин' },
+  en: { text: '✅ Maintenance is over — the shop is open again!\n\n' +
+      'What’s new:\n' +
+      '• Orders now go straight through: tap “Send order” and the manager of your district gets it. No need to copy or forward anything.\n' +
+      '• The confirmation will arrive here, in the chat with the bot. The manager will write to you here to agree on when you pick up the order.\n' +
+      '• Cash only.\n' +
+      '• New district — Ursus.\n\n' +
+      '🛍 The shop — button below (opens only in Telegram).\n' +
+      '💬 Question for the manager — just write here.', button: '🛍 Open the shop' },
 };
 const TIME_BUDGET_MS = 5 * 60 * 1000; // Apps Script даёт 6 минут на запуск — останавливаемся заранее
 const DELETE_DEPTH = 100;             // сколько последних сообщений в каждом чате пытаться удалить
