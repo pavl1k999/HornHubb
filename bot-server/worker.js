@@ -12,6 +12,8 @@
  * остаётся. Покупателю бот об этом не пишет.
  * Ветка «📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!» в каждой группе: что администратор туда напишет, бот копией отправляет всем,
  * кто пользуется ботом (под сообщением — отчёт и кнопка «🗑 Удалить у всех»).
+ * Ветка «🆘 СЛУЖБА ПОДДЕРЖКИ» в каждой группе: обращения покупателей (кнопка «🆘 Служба поддержки» в боте, /support);
+ * ответ — свайпом по сообщению покупателя. Туда же — о тех, кого не пустило в магазин или бота, с кнопкой «✅ Пустить».
  *
  * Настройки (Cloudflare → Worker → Settings → Variables):
  *   BOT_TOKEN   — токен бота (секрет; вставляет владелец, в код и GitHub не попадает)
@@ -64,6 +66,10 @@ CREATE TABLE IF NOT EXISTS msgs (user_id INTEGER, user_msg INTEGER, group_chat I
 CREATE INDEX IF NOT EXISTS msgs_group ON msgs (group_chat, group_msg);
 CREATE INDEX IF NOT EXISTS msgs_at ON msgs (at);
 CREATE TABLE IF NOT EXISTS pending (user_id INTEGER, message_id INTEGER, PRIMARY KEY (user_id, message_id));
+CREATE TABLE IF NOT EXISTS support (group_chat INTEGER, group_msg INTEGER, user_id INTEGER, user_msg INTEGER, at INTEGER,
+  PRIMARY KEY (group_chat, group_msg));
+CREATE INDEX IF NOT EXISTS support_user ON support (user_id, user_msg);
+CREATE INDEX IF NOT EXISTS support_at ON support (group_chat, at);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, method TEXT, payload TEXT,
   kind TEXT, ref TEXT, not_before INTEGER, tries INTEGER DEFAULT 0);
@@ -77,8 +83,13 @@ CREATE TABLE IF NOT EXISTS bcast_msgs (bcast_id INTEGER, user_id INTEGER, msg_id
 /* ── Тексты для покупателя (на языке его Telegram) ─────────────────────── */
 const T = {
   ru: {
-    hello: '👋 Привет! Это <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка ниже.\n💬 Вопрос менеджеру — просто напишите сюда.',
+    hello: '👋 Привет! Это <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка ниже.\n💬 Вопрос менеджеру — просто напишите сюда.\n🆘 Жалоба или проблема — «Служба поддержки».',
     shop: '🛍 Открыть магазин',
+    supportBtn: '🆘 Служба поддержки',
+    support: '🆘 <b>Служба поддержки HORN HUB</b>\n\nНапишите, что случилось, — сообщение получит служба поддержки. Ответ придёт сюда, в этот чат.',
+    supportClose: '✖️ Закрыть обращение',
+    supportEnd: '✅ Обращение закрыто. Вопрос по заказу — просто напишите сюда, ответит менеджер.',
+    opened: '✅ Доступ открыт! Магазин — кнопка ниже.',
     pickDistrict: '📍 Выберите ваш район — сообщение получит менеджер этого района:',
     district: '📍 Район: <b>{d}</b>. Менеджер ответит здесь.',
     accepted: '✅ <b>Заказ №{n} принят!</b>',
@@ -94,8 +105,13 @@ const T = {
     notReady: '⏳ Чат с менеджером этого района ещё не подключён. Попробуйте чуть позже.',
   },
   uk: {
-    hello: '👋 Привіт! Це <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка нижче.\n💬 Питання менеджеру — просто напишіть сюди.',
+    hello: '👋 Привіт! Це <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка нижче.\n💬 Питання менеджеру — просто напишіть сюди.\n🆘 Скарга чи проблема — «Служба підтримки».',
     shop: '🛍 Відкрити магазин',
+    supportBtn: '🆘 Служба підтримки',
+    support: '🆘 <b>Служба підтримки HORN HUB</b>\n\nНапишіть, що сталося, — повідомлення отримає служба підтримки. Відповідь прийде сюди, в цей чат.',
+    supportClose: '✖️ Закрити звернення',
+    supportEnd: '✅ Звернення закрито. Питання щодо замовлення — просто напишіть сюди, відповість менеджер.',
+    opened: '✅ Доступ відкрито! Магазин — кнопка нижче.',
     pickDistrict: '📍 Оберіть ваш район — повідомлення отримає менеджер цього району:',
     district: '📍 Район: <b>{d}</b>. Менеджер відповість тут.',
     accepted: '✅ <b>Замовлення №{n} прийнято!</b>',
@@ -111,8 +127,13 @@ const T = {
     notReady: '⏳ Чат з менеджером цього району ще не підключено. Спробуйте трохи пізніше.',
   },
   en: {
-    hello: '👋 Hi! This is <b>HORN HUB</b>.\n\n🛍 The shop — button below.\n💬 Question for the manager — just write here.',
+    hello: '👋 Hi! This is <b>HORN HUB</b>.\n\n🛍 The shop — button below.\n💬 Question for the manager — just write here.\n🆘 Complaint or problem — “Support”.',
     shop: '🛍 Open the shop',
+    supportBtn: '🆘 Support',
+    support: '🆘 <b>HORN HUB Support</b>\n\nTell us what happened — your message goes to our support team. The reply will come here, in this chat.',
+    supportClose: '✖️ Close request',
+    supportEnd: '✅ Request closed. Questions about an order — just write here, the manager will reply.',
+    opened: '✅ Access granted! The shop — button below.',
     pickDistrict: '📍 Choose your district — the message goes to that district’s manager:',
     district: '📍 District: <b>{d}</b>. The manager will reply here.',
     accepted: '✅ <b>Order #{n} accepted!</b>',
@@ -155,6 +176,7 @@ export default {
       }
       if (url.pathname === '/order' && request.method === 'POST') return cors(json(await apiOrder(C, await readJson(request))));
       if (url.pathname === '/hello' && request.method === 'POST') return cors(json(await apiHello(C, await readJson(request))));
+      if (url.pathname === '/access' && request.method === 'POST') return cors(json(await apiAccess(C, await readJson(request))));
       if (url.pathname === '/subs' && request.method === 'POST') return json(await apiSubs(C, await request.text()));
       if (url.pathname === '/setup') return text(await setup(C, `${url.origin}/tg`));
       return text('HORN HUB bot: работает');
@@ -177,11 +199,17 @@ export default {
     await safe(() => nudgeBuyers(C));
     await safe(() => refreshHelp(C));
     await safe(() => bcastCron(C));
+    await safe(() => supportCron(C));
+    await safe(() => syncCommands(C));
   },
 };
 
 // Колонки, добавленные позже: в уже созданную таблицу CREATE TABLE IF NOT EXISTS их не добавит
-const LATER_COLUMNS = { orders: ['asked_at INTEGER', 'answered_at INTEGER', 'nudged_at INTEGER'], groups: ['bcast_thread INTEGER'] };
+const LATER_COLUMNS = {
+  orders: ['asked_at INTEGER', 'answered_at INTEGER', 'nudged_at INTEGER'],
+  groups: ['bcast_thread INTEGER', 'support_thread INTEGER'],
+  users: ['allowed INTEGER DEFAULT 0', 'denied_at INTEGER DEFAULT 0', 'support_until INTEGER DEFAULT 0'],
+};
 
 async function migrate(db) {
   for (const [table, cols] of Object.entries(LATER_COLUMNS)) {
@@ -254,10 +282,17 @@ function langBlocked(C, code) {
   if (!l || !C.cfg.langs.length) return false;
   return !C.cfg.langs.some((a) => l === a || l.startsWith(`${a}-`));
 }
-// Свои люди (ALLOW_USERS — номер или ник): пускаем с любым языком Telegram и даже если заблокированы в таблице
-const isAllowed = (u) => Boolean(u && (memo.allow.has(String(u.id)) || (u.username && memo.allow.has(String(u.username).toLowerCase()))));
+// Свои люди: владелец пустил кнопкой «✅ Пустить» (users.allowed) или они в ALLOW_USERS (номер или ник).
+// Пускаем с любым языком Telegram и даже если заблокированы в таблице. u — запись из базы (users).
+const isAllowed = (u) => Boolean(u && (u.allowed
+  || memo.allow.has(String(u.id)) || (u.username && memo.allow.has(String(u.username).toLowerCase()))));
 const isBanned = (u) => Boolean(u && (u.banned || (u.sheet_banned && !isAllowed(u))));
 const shopButton = (C, L) => (C.cfg.shopUrl ? { inline_keyboard: [[{ text: L.shop, web_app: { url: C.cfg.shopUrl } }]] } : undefined);
+// Под приветствием: магазин и служба поддержки
+const helloButtons = (C, L) => ({ inline_keyboard: [...(shopButton(C, L) || { inline_keyboard: [] }).inline_keyboard,
+  [{ text: L.supportBtn, callback_data: 's' }]] });
+// Любое сообщение бота покупателю о заказе: ответ покупателя должен уйти менеджеру, а не в поддержку
+const touchOrder = (C, userId) => run(C, 'UPDATE users SET last_activity = ?, support_until = 0 WHERE id = ?', C.now, userId);
 const userLabel = (u) => (u.username ? `@${u.username}` : `${u.name || 'Без имени'} (без ника)`);
 
 let timeFmt = null;
@@ -381,6 +416,7 @@ const setMeta = (C, k, v) => run(C, 'INSERT OR REPLACE INTO meta (k, v) VALUES (
 
 /* ── Отправка в группу с очередью ──────────────────────────────────────── */
 // kind: 'relay' (сообщение покупателя, ref = «user_id:user_msg»), 'card' (карточка заказа, ref = «order_id:card_msg|topic_msg»),
+// 'support' (в ветку поддержки, ref = «chat_id:user_id:user_msg»),
 // 'plain' (без продолжения). Если в группе уже есть очередь — встаём в её конец, чтобы не перепутать порядок.
 async function groupSend(C, chatId, method, payload, kind = 'plain', ref = '') {
   const q = await one(C, 'SELECT COUNT(*) AS n, MAX(not_before) AS nb FROM outbox WHERE chat_id = ?', chatId);
@@ -403,6 +439,10 @@ async function afterSend(C, kind, ref, r) {
   if (kind === 'relay') {
     const [userId, userMsg] = ref.split(':').map(Number);
     await run(C, 'UPDATE msgs SET group_msg = ? WHERE user_id = ? AND user_msg = ?', id, userId, userMsg);
+  } else if (kind === 'support') { // сообщение в ветке поддержки: запоминаем, чей это покупатель — для ответа свайпом
+    const [chat, userId, userMsg] = ref.split(':').map(Number);
+    await run(C, 'INSERT OR REPLACE INTO support (group_chat, group_msg, user_id, user_msg, at) VALUES (?, ?, ?, ?, ?)',
+      chat, id, userId, userMsg, C.now);
   } else if (kind === 'card') {
     const [orderId, field] = ref.split(':');
     if (field === 'card_msg' || field === 'topic_msg') await run(C, `UPDATE orders SET ${field} = ? WHERE id = ?`, id, Number(orderId));
@@ -480,11 +520,13 @@ async function onPrivate(C, m) {
   const user = await upsertUser(C, from);
   const L = T[langOf(user.lang)];
   syncSheet(C, from, summary(m), user);
-  if (isBanned(user) || (!isAllowed(from) && langBlocked(C, from.language_code))) {
+  if (isBanned(user) || (!isAllowed(user) && langBlocked(C, from.language_code))) {
     if ((m.text || '').startsWith('/start')) await tg(C, 'sendMessage', { chat_id: from.id, text: L.denied });
+    await noteDenied(C, user, 'в бота');
     return;
   }
   const cmd = command(C, m);
+  if (cmd && (cmd.name === 'support' || (cmd.name === 'start' && cmd.args === 'support'))) return enterSupport(C, user);
   // /start и приветствие бота не запоминаем: их не удаляют ни «✅ Выдан», ни «❌ Отмена», ни чистка по времени —
   // чат покупателя не становится пустым
   if (cmd && cmd.name === 'start') {
@@ -494,13 +536,14 @@ async function onPrivate(C, m) {
       if (order) { await confirmOrder(C, order, user); await touch(C, from.id); return; }
     }
     await tg(C, 'sendMessage', {
-      chat_id: from.id, parse_mode: 'HTML', text: L.hello, reply_markup: shopButton(C, L),
+      chat_id: from.id, parse_mode: 'HTML', text: L.hello, reply_markup: helloButtons(C, L),
     });
     await touch(C, from.id);
     return;
   }
   if (!hasContent(m)) return;
   await touch(C, from.id);
+  if (await inSupport(C, user, m)) return relaySupport(C, user, m);
   if (!user.district || !C.cfg.districts.includes(user.district)) {
     if (C.cfg.districts.length === 1) {
       user.district = C.cfg.districts[0];
@@ -689,6 +732,7 @@ async function onGroup(C, m) {
   if (m.from && m.from.is_bot && !m.sender_chat) return;
   if (!hasContent(m)) return;
   if (thread === group.bcast_thread) return bcastFromGroup(C, m, group);
+  if (thread === group.support_thread) return supportFromGroup(C, m, group);
   const topic = await one(C, 'SELECT user_id FROM topics WHERE district = ? AND thread_id = ?', group.district, thread);
   if (!topic) return;
   if ((m.text || m.caption || '').trimStart().startsWith('!')) return; // заметка для своих
@@ -716,7 +760,7 @@ async function onGroup(C, m) {
     return reply(C, m, `⚠️ Не доставлено: ${esc(r.description || 'ошибка Telegram')}`);
   }
   await track(C, user.id, r.result.message_id, m.chat.id, m.message_id);
-  await touch(C, user.id);
+  await touchOrder(C, user.id);
   // первый ответ менеджера закрепляет за ним новые заказы покупателя (бот тогда покупателю сам не пишет)
   const fresh = await all(C, `SELECT * FROM orders WHERE user_id = ? AND district = ? AND status = 'new' ORDER BY id`, user.id, group.district);
   for (const o of fresh) {
@@ -781,13 +825,19 @@ async function bindGroup(C, m, args) {
     const e = await tg(C, 'editForumTopic', { chat_id: m.chat.id, message_thread_id: bcastThread, name: BCAST_TOPIC }, 0);
     if (!e.ok && TOPIC_GONE.test(e.description || '')) bcastThread = null;
   }
+  let supportThread = mine ? mine.support_thread : null;
+  if (supportThread) {
+    const e = await tg(C, 'editForumTopic', { chat_id: m.chat.id, message_thread_id: supportThread, name: SUPPORT_TOPIC }, 0);
+    if (!e.ok && TOPIC_GONE.test(e.description || '')) supportThread = null;
+  }
   await run(C, 'DELETE FROM groups WHERE chat_id = ? AND district != ?', m.chat.id, district);
-  await run(C, 'INSERT OR REPLACE INTO groups (district, chat_id, orders_thread, bcast_thread) VALUES (?, ?, ?, ?)',
-    district, m.chat.id, ordersThread, bcastThread);
+  await run(C, 'INSERT OR REPLACE INTO groups (district, chat_id, orders_thread, bcast_thread, support_thread) VALUES (?, ?, ?, ?, ?)',
+    district, m.chat.id, ordersThread, bcastThread, supportThread);
   if (old && old.chat_id !== m.chat.id) await run(C, 'DELETE FROM topics WHERE district = ?', district); // новая группа — темы заведутся заново
   if (!bcastThread) await makeBcastTopic(C, m.chat.id);
+  if (!supportThread) await makeSupportTopic(C, m.chat.id);
   return reply(C, m, `✅ Группа подключена к району <b>${esc(district)}</b>. Заказы — в теме «📋 Заказы», каждый покупатель — отдельной темой, `
-    + `сообщение всем, кто пользуется ботом, — в ветке «${BCAST_TOPIC}».`);
+    + `сообщение всем, кто пользуется ботом, — в ветке «${BCAST_TOPIC}», обращения в поддержку — в ветке «${SUPPORT_TOPIC}».`);
 }
 
 function helpText(C) {
@@ -803,6 +853,7 @@ function helpText(C) {
     `• Без заказа переписка у покупателя удаляется через ${C.cfg.cleanH} ч после последнего сообщения. Здесь история остаётся.`,
     `• Если заказ ${C.cfg.remindMin} минут никто не взял — бот напомнит.`,
     `• «${BCAST_TOPIC}» — что администратор напишет в эту ветку, бот отправит всем, кто пользуется ботом (покупателям всех районов). Начинается с «!» — не отправляется. Отправили по ошибке — «🗑 Удалить у всех» под отчётом.`,
+    `• «${SUPPORT_TOPIC}» — обращения покупателей в поддержку («Написать в поддержку» в магазине, «🆘 Служба поддержки» в боте). Ответить — свайп влево по сообщению покупателя. Туда же бот пишет, если кого-то не пустило в магазин, с кнопкой «✅ Пустить» (нажимает владелец).`,
     '',
     '/stats — статистика вкусов (таблица файлом)',
     '/clients — список покупателей (файл)',
@@ -851,6 +902,8 @@ async function onCallback(C, q) {
   if (q.message.chat.type === 'private') return onBuyerButton(C, q, answer);
   const mb = (q.data || '').match(/^b:(\d+):del$/);
   if (mb) return bcastUndo(C, q, Number(mb[1]), answer);
+  const ma = (q.data || '').match(/^a:(\d+):([01])$/);
+  if (ma) return allowFromButton(C, q, Number(ma[1]), ma[2] === '1', answer);
   const mo = (q.data || '').match(/^o:(\d+):(take|done|cancel|reopen)$/);
   if (!mo) return answer();
   const order = await one(C, 'SELECT * FROM orders WHERE id = ?', Number(mo[1]));
@@ -892,6 +945,16 @@ async function onBuyerButton(C, q, answer) {
   if (!user || isBanned(user)) return answer();
   const L = T[langOf(user.lang)];
   const msg = { chat_id: user.id, message_id: q.message.message_id };
+  if (data === 's') {
+    await answer();
+    if (!isAllowed(user) && langBlocked(C, user.lang)) return;
+    return enterSupport(C, user);
+  }
+  if (data === 's:x') {
+    await run(C, 'UPDATE users SET support_until = 0 WHERE id = ?', user.id);
+    await tg(C, 'editMessageText', { ...msg, parse_mode: 'HTML', text: L.supportEnd });
+    return answer();
+  }
   if (data.startsWith('d:')) {
     const district = districtOf(C, data.slice(2));
     if (!district) return answer();
@@ -1005,7 +1068,7 @@ async function tellBuyer(C, user, payload, groupChat) {
     return { why: r.error_code === 403 ? 'blocked' : 'failed' };
   }
   await track(C, user.id, r.result.message_id, groupChat, null); // ответ покупателя на это сообщение уйдёт в ту же группу
-  await touch(C, user.id);
+  await touchOrder(C, user.id);
   return { id: r.result.message_id };
 }
 
@@ -1070,7 +1133,10 @@ async function apiOrder(C, body) {
   const o = cleanOrder(C, body.order);
   if (!o) return { ok: false, error: 'bad' };
   const user = await upsertUser(C, from, { district: o.district });
-  if (isBanned(user) || (!isAllowed(from) && langBlocked(C, from.language_code))) return { ok: false, error: 'denied' };
+  if (isBanned(user) || (!isAllowed(user) && langBlocked(C, from.language_code))) {
+    await noteDenied(C, user, 'в магазин');
+    return { ok: false, error: 'denied' };
+  }
   const group = await getGroup(C, o.district);
   if (!group) return { ok: false, error: 'noGroup' };
   const recent = await one(C, 'SELECT created_at FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 1', user.id);
@@ -1126,6 +1192,17 @@ async function apiHello(C, body) {
   await upsertUser(C, from, { district: body.district });
   const me = await botUser(C);
   return { ok: true, bot: me.username || null };
+}
+
+// Магазин показал «Доступ закрыт» и спрашивает: не пустил ли владелец этого человека кнопкой «✅ Пустить».
+// Если нет — сообщаем в ветку поддержки (не чаще раза в неделю на человека): владелец сможет пустить его одной кнопкой.
+async function apiAccess(C, body) {
+  const from = await verifyInitData(C, body.initData);
+  if (!from || !from.id) return { ok: false, error: 'auth' };
+  const user = await upsertUser(C, from);
+  const allowed = !user.banned && isAllowed(user);
+  if (!allowed) await noteDenied(C, user, 'в магазин');
+  return { ok: true, allowed };
 }
 
 /* ── Подписчики из Google-таблицы ── */
@@ -1442,9 +1519,9 @@ const BCAST_MEMO = [
 
 // Кому уходит: все пользователи бота, кроме заблокированных у нас, заблокировавших бота и с закрытым языком Telegram
 function audience(C) {
-  // свои люди (ALLOW_USERS) получают рассылку с любым языком и даже если заблокированы в таблице
+  // свои люди (кнопка «✅ Пустить», ALLOW_USERS) получают рассылку с любым языком и даже если заблокированы в таблице
   const marks = C.cfg.allow.map(() => '?').join(', ');
-  const own = C.cfg.allow.length ? `(CAST(id AS TEXT) IN (${marks}) OR lower(COALESCE(username, '')) IN (${marks}))` : '0';
+  const own = `(COALESCE(allowed, 0) = 1${C.cfg.allow.length ? ` OR CAST(id AS TEXT) IN (${marks}) OR lower(COALESCE(username, '')) IN (${marks})` : ''})`;
   const ownArgs = [...C.cfg.allow, ...C.cfg.allow];
   const where = ['COALESCE(blocked, 0) = 0', 'COALESCE(banned, 0) = 0', `(COALESCE(sheet_banned, 0) = 0 OR ${own})`];
   const args = [...ownArgs];
@@ -1590,6 +1667,220 @@ async function bcastCron(C) {
   await runBcasts(C);
 }
 
+/* ── Служба поддержки: ветка «🆘 СЛУЖБА ПОДДЕРЖКИ» ─────────────────────── */
+// Покупатель нажимает «🆘 Служба поддержки» под приветствием бота (или /support, или «Написать в поддержку» в магазине —
+// это ссылка ?start=support) —
+// его сообщения SUPPORT_MIN минут идут не менеджеру района, а в ветку поддержки группы его района. Перед ними бот ставит
+// карточку «кто пишет». Администратор отвечает свайпом по сообщению покупателя — ответ уходит покупателю от имени бота.
+// Ответ покупателя на сообщение поддержки всегда уходит в поддержку. Сообщение бота о заказе (или менеджера в теме
+// покупателя) режим поддержки выключает — тогда покупатель отвечает менеджеру.
+// Сюда же бот пишет, если кого-то не пустило (закрытый язык Telegram или блокировка в таблице), с кнопкой «✅ Пустить».
+const SUPPORT_TOPIC = '🆘 СЛУЖБА ПОДДЕРЖКИ';
+const SUPPORT_MIN = 30;       // столько минут после последнего сообщения обычные сообщения покупателя идут в поддержку
+const SUPPORT_HEAD_MIN = 15;  // карточку «кто пишет» ставим снова, если между сообщениями писал другой или прошло столько минут
+const SUPPORT_KEEP_D = 30;    // через сколько дней забывать, чьё сообщение в ветке (ответить свайпом уже не выйдет)
+const DENY_NOTE_D = 7;        // «не пустило» про одного и того же человека — не чаще раза в столько дней
+const SUPPORT_MEMO = [
+  '🆘 <b>Служба поддержки</b>',
+  '',
+  'Сюда приходят обращения покупателей: «Написать в поддержку» в магазине, кнопка «🆘 Служба поддержки» в боте или команда /support. Консультанту района (в тему покупателя) они не уходят. Перед сообщениями — карточка: кто пишет, район, заказы.',
+  '',
+  '• Ответить покупателю — свайп влево по его сообщению (или «Ответить») и напишите ответ. Покупатель получит его от бота, вашего имени не увидит. Доставлено — бот ставит 👌.',
+  '• Сообщение не ответом и сообщение, которое начинается с «!», покупателю не уходят — это для своих.',
+  '• Сюда же бот пишет, если кого-то не пустило в магазин или бота (язык Telegram не из разрешённых или блокировка в таблице). «✅ Пустить» откроет человеку магазин и бота с любым языком — нажать может только владелец.',
+].join('\n');
+
+async function makeSupportTopic(C, chatId) {
+  const t = await tg(C, 'createForumTopic', { chat_id: chatId, name: SUPPORT_TOPIC, icon_color: 0x6FB9F0 });
+  if (!t.ok) return null;
+  const thread = t.result.message_thread_id;
+  await run(C, 'UPDATE groups SET support_thread = ? WHERE chat_id = ?', thread, chatId);
+  const h = await tg(C, 'sendMessage', { chat_id: chatId, message_thread_id: thread, parse_mode: 'HTML', text: SUPPORT_MEMO });
+  if (h.ok) await tg(C, 'pinChatMessage', { chat_id: chatId, message_id: h.result.message_id, disable_notification: true });
+  return thread;
+}
+
+// Раз в минуту: ветка поддержки в группах, подключённых раньше; старые записи ветки
+async function supportCron(C) {
+  for (const g of await all(C, 'SELECT chat_id FROM groups WHERE support_thread IS NULL')) {
+    const key = `support_try:${g.chat_id}`;
+    if (C.now - (Number(await getMeta(C, key)) || 0) < 30 * 60e3) continue; // не вышло недавно — пробуем раз в полчаса
+    await setMeta(C, key, C.now);
+    await makeSupportTopic(C, g.chat_id);
+  }
+  await run(C, 'DELETE FROM support WHERE at < ?', C.now - SUPPORT_KEEP_D * 86400e3);
+}
+
+const anySupportGroup = (C) => one(C, 'SELECT * FROM groups WHERE support_thread IS NOT NULL ORDER BY rowid LIMIT 1');
+
+// Куда покупатель пишет: в поддержку (режим включён или это ответ на сообщение из поддержки) или менеджеру
+async function inSupport(C, user, m) {
+  if ((user.support_until || 0) > C.now) return true;
+  const rt = m.reply_to_message;
+  return Boolean(rt && await one(C, 'SELECT 1 AS x FROM support WHERE user_id = ? AND user_msg = ? LIMIT 1', user.id, rt.message_id));
+}
+
+async function enterSupport(C, user) {
+  const L = T[langOf(user.lang)];
+  await run(C, 'UPDATE users SET support_until = ? WHERE id = ?', C.now + SUPPORT_MIN * 60e3, user.id);
+  const r = await tg(C, 'sendMessage', { chat_id: user.id, parse_mode: 'HTML', text: L.support,
+    reply_markup: { inline_keyboard: [[{ text: L.supportClose, callback_data: 's:x' }]] } });
+  if (r.ok) await track(C, user.id, r.result.message_id);
+}
+
+// Сообщение покупателя → ветка поддержки (группа его района; района нет — первая подключённая группа)
+async function relaySupport(C, user, m) {
+  const rt = m.reply_to_message && await one(C, `SELECT s.group_msg AS reply_msg, g.* FROM support s JOIN groups g ON g.chat_id = s.group_chat
+    WHERE s.user_id = ? AND s.user_msg = ? AND g.support_thread IS NOT NULL LIMIT 1`, user.id, m.reply_to_message.message_id);
+  let group = rt;
+  if (!group) {
+    const g = await chatGroup(C, user, m);
+    group = g && g.support_thread ? g : await anySupportGroup(C);
+  }
+  await track(C, user.id, m.message_id);
+  if (!group) {
+    const n = await tg(C, 'sendMessage', { chat_id: user.id, text: T[langOf(user.lang)].notReady });
+    if (n.ok) await track(C, user.id, n.result.message_id);
+    return false;
+  }
+  await run(C, 'UPDATE users SET support_until = ? WHERE id = ?', C.now + SUPPORT_MIN * 60e3, user.id);
+  const last = await one(C, 'SELECT user_id, at FROM support WHERE group_chat = ? ORDER BY at DESC LIMIT 1', group.chat_id);
+  const head = !last || last.user_id !== user.id || C.now - last.at > SUPPORT_HEAD_MIN * 60e3 ? await supportHead(C, user) : null;
+  const send = async (thread) => {
+    if (head) {
+      const h = await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML', text: head },
+        'support', `${group.chat_id}:${user.id}:0`);
+      if (!h.ok) return h;
+    }
+    return groupSend(C, group.chat_id, 'copyMessage', {
+      chat_id: group.chat_id, from_chat_id: user.id, message_id: m.message_id, message_thread_id: thread,
+      reply_parameters: rt ? { message_id: rt.reply_msg, allow_sending_without_reply: true } : undefined,
+    }, 'support', `${group.chat_id}:${user.id}:${m.message_id}`);
+  };
+  let r = await send(group.support_thread);
+  if (!r.ok && /TOPIC_CLOSED/i.test(r.description || '')) {
+    await tg(C, 'reopenForumTopic', { chat_id: group.chat_id, message_thread_id: group.support_thread });
+    r = await send(group.support_thread);
+  } else if (!r.ok && TOPIC_GONE.test(r.description || '')) { // ветку удалили руками — создаём заново
+    await run(C, 'UPDATE groups SET support_thread = NULL WHERE chat_id = ?', group.chat_id);
+    const thread = await makeSupportTopic(C, group.chat_id);
+    if (thread) r = await send(thread);
+  }
+  return r.ok;
+}
+
+async function supportHead(C, user) {
+  const s = await one(C, `SELECT SUM(status = 'done') AS done, MAX(CASE WHEN status IN ('new', 'taken') THEN id END) AS open
+    FROM orders WHERE user_id = ?`, user.id);
+  const nick = user.username ? `@${esc(user.username)}` : 'без ника';
+  return [
+    `🆘 <b>${esc(user.name || 'Без имени')}</b> · ${nick} · <a href="tg://user?id=${user.id}">ID ${user.id}</a>`,
+    `Язык: ${esc(user.lang || '—')} · район: ${esc(user.district || '—')} · выданных заказов: ${(s && s.done) || 0}`
+      + `${s && s.open ? ` · заказ в работе: №${orderNo(s.open)}` : ''}`,
+    '↩️ Ответить — свайп влево по его сообщению.',
+  ].join('\n');
+}
+
+// Администратор пишет в ветку поддержки: ответ (свайпом) на сообщение покупателя уходит этому покупателю
+async function supportFromGroup(C, m, group) {
+  if ((m.text || m.caption || '').trimStart().startsWith('!')) return; // для своих
+  const rt = m.reply_to_message;
+  const row = rt && rt.message_id !== m.message_thread_id
+    && await one(C, 'SELECT user_id, user_msg FROM support WHERE group_chat = ? AND group_msg = ?', m.chat.id, rt.message_id);
+  if (!row) { // не ответ покупателю — подскажем, как ответить (не чаще раза в 10 минут)
+    const key = `support_hint:${m.chat.id}`;
+    if (C.now - (Number(await getMeta(C, key)) || 0) < 10 * 60e3) return;
+    await setMeta(C, key, C.now);
+    return reply(C, m, 'ℹ️ Покупателю это не ушло. Чтобы ответить, свайпните влево по его сообщению (или «Ответить») и напишите ответ. Переписка между своими — начинайте с «!».');
+  }
+  if (!(await isStaff(C, m.chat.id, m))) return reply(C, m, '⛔ Отвечать покупателям могут только администраторы этой группы.');
+  const user = await getUser(C, row.user_id);
+  if (!user) return;
+  if (isBanned(user)) return reply(C, m, '⛔ Покупатель заблокирован — сообщение не отправлено.');
+  const r = await tg(C, 'copyMessage', {
+    chat_id: user.id, from_chat_id: m.chat.id, message_id: m.message_id, protect_content: true,
+    reply_parameters: row.user_msg ? { message_id: row.user_msg, allow_sending_without_reply: true } : undefined,
+  });
+  if (!r.ok) {
+    if (r.error_code === 403) {
+      await run(C, 'UPDATE users SET blocked = 1 WHERE id = ?', user.id);
+      return reply(C, m, '⚠️ Не доставлено: покупатель заблокировал бота или удалил чат.');
+    }
+    return reply(C, m, `⚠️ Не доставлено: ${esc(r.description || 'ошибка Telegram')}`);
+  }
+  await run(C, 'INSERT OR REPLACE INTO support (group_chat, group_msg, user_id, user_msg, at) VALUES (?, ?, ?, ?, ?)',
+    m.chat.id, m.message_id, user.id, r.result.message_id, C.now);
+  await track(C, user.id, r.result.message_id);
+  await run(C, 'UPDATE users SET support_until = ?, last_activity = ? WHERE id = ?', C.now + SUPPORT_MIN * 60e3, C.now, user.id);
+  await tg(C, 'setMessageReaction', { chat_id: m.chat.id, message_id: m.message_id, reaction: [{ type: 'emoji', emoji: '👌' }] }, 0);
+}
+
+// Кого-то не пустило — пишем в ветку поддержки (группа его района или первая), с кнопкой «✅ Пустить» для владельца
+async function noteDenied(C, user, where) {
+  if (!user || user.banned) return; // заблокировал менеджер — об этом не сообщаем
+  const group = (user.district && await one(C, 'SELECT * FROM groups WHERE district = ? AND support_thread IS NOT NULL', user.district))
+    || await anySupportGroup(C);
+  if (!group) return;
+  const claim = await run(C, 'UPDATE users SET denied_at = ? WHERE id = ? AND COALESCE(denied_at, 0) < ?', C.now, user.id, C.now - DENY_NOTE_D * 86400e3);
+  if (!claim.meta || !claim.meta.changes) return; // уже сообщали на этой неделе
+  await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: group.support_thread, parse_mode: 'HTML',
+    text: deniedText(C, user, where), reply_markup: allowButtons(user.id, false) });
+}
+
+function deniedText(C, user, where, by) {
+  const nick = user.username ? `@${esc(user.username)}` : 'без ника';
+  const lang = String(user.lang || '').toLowerCase();
+  const why = langBlocked(C, lang) ? `язык Telegram «${esc(lang)}» (магазин открыт для ${C.cfg.langs.join(', ')})`
+    : 'заблокирован в таблице (лист «Подписчики»)';
+  return [
+    `🚫 <b>Не пустило${where ? ` ${where}` : ''}</b>`,
+    `👤 ${esc(user.name || 'Без имени')} · ${nick} · <a href="tg://user?id=${user.id}">ID ${user.id}</a>`,
+    `Причина: ${why}.`,
+    '',
+    user.allowed ? `✅ Пущен${by ? ` (${esc(by)})` : ''}: магазин и бот открыты для него с любым языком.`
+      : `Свой человек? «✅ Пустить» — откроет ему магазин и бота с любым языком. Нажать может только владелец.${by ? `\n⛔ Доступ закрыт (${esc(by)}).` : ''}`,
+  ].join('\n');
+}
+
+const allowButtons = (userId, allowed) => ({ inline_keyboard: [[allowed
+  ? { text: '↩️ Закрыть доступ', callback_data: `a:${userId}:0` } : { text: '✅ Пустить', callback_data: `a:${userId}:1` }]] });
+
+async function allowFromButton(C, q, userId, allow, answer) {
+  if (!q.from || !C.cfg.owners.includes(q.from.id)) return answer('Пускать может только владелец');
+  await run(C, 'UPDATE users SET allowed = ? WHERE id = ?', allow ? 1 : 0, userId);
+  const user = await getUser(C, userId);
+  if (!user) return answer('Человек не найден');
+  await tg(C, 'editMessageText', { chat_id: q.message.chat.id, message_id: q.message.message_id, parse_mode: 'HTML',
+    text: deniedText(C, user, null, staffName(q)), reply_markup: allowButtons(user.id, allow) });
+  if (!allow) return answer('⛔ Доступ закрыт');
+  const L = T[langOf(user.lang)];
+  const r = user.banned ? { ok: false } : await tg(C, 'sendMessage', { chat_id: user.id, parse_mode: 'HTML', text: L.opened, reply_markup: helloButtons(C, L) });
+  return answer(r.ok ? '✅ Пущен. Бот написал ему, что доступ открыт' : '✅ Пущен. Пусть откроет магазин заново');
+}
+
+// Меню команд бота (кнопка «/» в чате). Поменяли список — допишите версию: бот обновит меню сам, по расписанию.
+const COMMANDS_V = 'v2-support';
+const BUYER_COMMANDS = {
+  ru: [['start', 'Магазин и чат с менеджером'], ['support', 'Служба поддержки']],
+  uk: [['start', 'Магазин і чат з менеджером'], ['support', 'Служба підтримки']],
+  en: [['start', 'Shop and chat with the manager'], ['support', 'Support']],
+};
+const STAFF_COMMANDS = [
+  ['stats', 'Статистика вкусов'], ['clients', 'Список покупателей (файл)'], ['ban', 'Заблокировать покупателя (в его теме)'],
+  ['unban', 'Разблокировать покупателя'], ['help', 'Как здесь работать'],
+];
+async function syncCommands(C) {
+  if (await getMeta(C, 'commands') === COMMANDS_V) return;
+  const list = (rows) => rows.map(([command, description]) => ({ command, description }));
+  const res = [
+    await tg(C, 'setMyCommands', { commands: list(BUYER_COMMANDS.ru), scope: { type: 'all_private_chats' } }),
+    await tg(C, 'setMyCommands', { commands: list(BUYER_COMMANDS.uk), scope: { type: 'all_private_chats' }, language_code: 'uk' }),
+    await tg(C, 'setMyCommands', { commands: list(BUYER_COMMANDS.en), scope: { type: 'all_private_chats' }, language_code: 'en' }),
+    await tg(C, 'setMyCommands', { commands: list(STAFF_COMMANDS), scope: { type: 'all_chat_administrators' } }),
+  ];
+  if (res.every((r) => r.ok)) await setMeta(C, 'commands', COMMANDS_V);
+}
+
 // Сторож: если вебхук бота кто-то переключил на свой сервер — возвращаем и пишем владельцам
 async function watchWebhook(C) {
   const want = await getMeta(C, 'webhook_url');
@@ -1618,17 +1909,8 @@ async function setup(C, url) {
   const r = await setWebhook(C, url);
   if (!r.ok) return `Не удалось подключить вебхук: ${r.description}`;
   await setMeta(C, 'webhook_url', url);
-  await tg(C, 'setMyCommands', { commands: [{ command: 'start', description: 'Магазин и чат с менеджером' }], scope: { type: 'all_private_chats' } });
-  await tg(C, 'setMyCommands', {
-    scope: { type: 'all_chat_administrators' },
-    commands: [
-      { command: 'stats', description: 'Статистика вкусов' },
-      { command: 'clients', description: 'Список покупателей (файл)' },
-      { command: 'ban', description: 'Заблокировать покупателя (в его теме)' },
-      { command: 'unban', description: 'Разблокировать покупателя' },
-      { command: 'help', description: 'Как здесь работать' },
-    ],
-  });
+  await setMeta(C, 'commands', '');
+  await syncCommands(C);
   const groups = await all(C, 'SELECT district FROM groups');
   const bound = groups.map((g) => g.district);
   const left = C.cfg.districts.filter((d) => !bound.includes(d));

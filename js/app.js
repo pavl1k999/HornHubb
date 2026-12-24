@@ -285,7 +285,7 @@ const I18N = {
     itemsSum: 'Товары, {n} шт.', discount: 'Скидка', total: 'Итого', checkout: 'Оформить заказ',
     contactAdmin: 'Написать консультанту', unavailable: 'Нет в наличии — не войдёт в заказ',
     contactTitle: 'Написать консультанту', contactText: 'Теперь можно просто написать боту в чат — сообщение сразу придёт менеджерам.',
-    contactGo: 'Перейти в чат', contactOk: 'Понятно',
+    contactGo: 'Перейти в чат', contactOk: 'Понятно', contactSupport: 'Написать в поддержку',
     newsTitle: 'Что нового в магазине',
     news1: 'Заказ теперь уходит сразу: нажмите «Отправить заказ» — его получит менеджер вашего района. Копировать и пересылать ничего не нужно.',
     news2: 'Подтверждение придёт в чат с ботом. Там же менеджер напишет вам и уточнит, во сколько вы заберёте заказ. Оплата — только наличными.',
@@ -345,7 +345,7 @@ const I18N = {
     itemsSum: 'Товари, {n} шт.', discount: 'Знижка', total: 'Разом', checkout: 'Оформити замовлення',
     contactAdmin: 'Написати консультанту', unavailable: 'Немає в наявності — не увійде в замовлення',
     contactTitle: 'Написати консультанту', contactText: 'Тепер можна просто написати боту в чат — повідомлення одразу прийде менеджерам.',
-    contactGo: 'Перейти в чат', contactOk: 'Зрозуміло',
+    contactGo: 'Перейти в чат', contactOk: 'Зрозуміло', contactSupport: 'Написати в підтримку',
     newsTitle: 'Що нового в магазині',
     news1: 'Замовлення тепер надсилається одразу: натисніть «Надіслати замовлення» — його отримає менеджер вашого району. Нічого копіювати й пересилати не потрібно.',
     news2: 'Підтвердження прийде в чат із ботом. Там же менеджер напише вам і уточнить, о котрій ви заберете замовлення. Оплата — лише готівкою.',
@@ -405,7 +405,7 @@ const I18N = {
     itemsSum: 'Items, {n} pcs', discount: 'Discount', total: 'Total', checkout: 'Checkout',
     contactAdmin: 'Message consultant', unavailable: 'Out of stock — won’t be ordered',
     contactTitle: 'Message consultant', contactText: 'You can now simply write to the bot in the chat — your message goes straight to our managers.',
-    contactGo: 'Go to chat', contactOk: 'Got it',
+    contactGo: 'Go to chat', contactOk: 'Got it', contactSupport: 'Contact support',
     newsTitle: 'What’s new in the shop',
     news1: 'Orders now go straight through: tap “Send order” and the manager of your district gets it. No need to copy or forward anything.',
     news2: 'A confirmation will appear in the chat with the bot. The manager will write to you there to agree on when you pick up the order. Cash only.',
@@ -515,6 +515,9 @@ const tgVersion = (v) => { try { return isTg && tg.isVersionAtLeast(v); } catch 
 const tgUser = (isTg && tg.initDataUnsafe?.user) || {};
 const tgNick = String(tgUser.username || '').toLowerCase(); // ник в Telegram — без учёта регистра
 const IS_OWNER = isTg && (OWNER_IDS.includes(Number(tgUser.id)) || (tgNick !== '' && OWNER_USERNAMES.some((n) => n.toLowerCase() === tgNick)));
+// Владелец пустил этого человека кнопкой «✅ Пустить» в ветке «🆘 Служба поддержки» (сервер бота ответил «можно») —
+// запоминаем на этом телефоне, чтобы при следующем открытии сразу показывать магазин
+const allowedHere = () => isTg && Boolean(tgUser.id) && storage.get('allowUser') === String(tgUser.id);
 
 const haptic = {
   tap()     { if (tgVersion('6.1')) try { tg.HapticFeedback.impactOccurred('light'); } catch {} },
@@ -769,7 +772,7 @@ async function checkAccess() {
       body: JSON.stringify({ initData: tg.initData }),
     });
     const { access } = await res.json();
-    if (access === 'blocked' && !IS_OWNER) {
+    if (access === 'blocked' && !IS_OWNER && !allowedHere()) {
       storage.set('accessDenied', '1');
       safely(() => showLock('denied'));
     } else if (access === 'ok' && storage.get('accessDenied') === '1') {
@@ -777,6 +780,23 @@ async function checkAccess() {
       location.reload();
     }
   } catch {}
+}
+
+// «Доступ закрыт»: спрашиваем сервер бота — владелец мог пустить этого человека кнопкой «✅ Пустить».
+// Если не пускал — сервер сам сообщит в ветку «🆘 Служба поддержки», что человека не пустило (с этой кнопкой).
+async function askAccess() {
+  if (!botMode()) return;
+  let res = null;
+  try { res = await botApi('access', {}, 10000); } catch {}
+  if (!res?.ok) return;
+  if (res.allowed && !allowedHere()) {
+    storage.set('allowUser', String(tgUser.id));
+    if (allowedHere()) location.reload(); // запомнилось — открываем магазин
+  } else if (!res.allowed && allowedHere()) { // владелец закрыл доступ
+    storage.set('allowUser', '');
+    const reason = lockReason();
+    if (reason) safely(() => showLock(reason));
+  }
 }
 
 async function refreshFromSheet() {
@@ -2006,6 +2026,20 @@ function goToBotChat() {
   closeMiniApp();
 }
 
+// «Написать в поддержку» (не продавцу): чат с ботом сразу в режиме поддержки — сообщения уходят
+// в ветку «🆘 СЛУЖБА ПОДДЕРЖКИ», а не консультанту района
+async function contactSupport() {
+  haptic.tap();
+  let bot = botName();
+  if (!bot && botMode()) { // имя бота ещё не знаем — спросим у сервера
+    try { const r = await botApi('hello', { district: state.district }, 6000); if (r?.ok) { rememberBot(r.bot); bot = botName(); } } catch {}
+  }
+  if (!bot) { openTelegramLink(ADMIN_URL); return; } // сервер бота недоступен — хоть так
+  openTelegramLink(`https://t.me/${bot}?start=support`);
+  closeOverlay();
+  closeMiniApp();
+}
+
 // Закрыть магазин внутри Telegram (с небольшой паузой — чтобы успела открыться ссылка на чат)
 function closeMiniApp() {
   if (!isTg) return;
@@ -2297,6 +2331,7 @@ const actions = {
   'send-order': () => sendOrder(),
   contact: () => contactManager(),
   'contact-chat': () => goToBotChat(),
+  support: () => contactSupport(),
   'clear-cart': () => clearCart(),
   district: (id, el) => setDistrict(el.dataset.value),
 };
@@ -2389,13 +2424,14 @@ safely(makeGarland);
 let garlandTimer = 0;
 addEventListener('resize', () => { clearTimeout(garlandTimer); garlandTimer = setTimeout(() => safely(makeGarland), 200); });
 
-const lock = IS_OWNER ? null : lockReason();
+const lock = IS_OWNER || allowedHere() ? null : lockReason();
 if (lock) {
   // Магазин закрыт для этого покупателя — сам магазин не запускаем
   safely(initTelegram);
   safely(() => showLock(lock));
   safely(() => mountBf(document.querySelector('#maintenance .bf-hero')));
   checkAccess(); // отметить в списке и снять блокировку, если её убрали в таблице
+  if (lock === 'denied') askAccess(); // вдруг владелец уже пустил — тогда откроем магазин
 } else if (MAINTENANCE && !IS_OWNER) {
   // Магазин закрыт: работает только экран техобслуживания, сам магазин не запускаем.
   // Подписчиков продолжаем собирать — это нужно для защиты бота.
@@ -2411,4 +2447,5 @@ if (lock) {
     $('ownerNote').hidden = false;
   }
   startShop();
+  if (allowedHere() && !IS_OWNER) askAccess(); // проверить, не закрыл ли владелец доступ
 }
