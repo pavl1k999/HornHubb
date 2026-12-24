@@ -23,6 +23,10 @@ database_id = "e18fbba8-d8d4-47d7-87e8-e384c678257b"
 
 [vars]
 OWNER_IDS = "1271298179"
+# Свои люди через запятую — номер аккаунта Telegram (надёжнее) или ник без @: бот пускает их с любым языком Telegram
+# и даже если они заблокированы в таблице. Те же люди — OWNER_IDS / OWNER_USERNAMES в js/app.js (магазин).
+# 5800258894 — @willvikkks (vlada).
+ALLOW_USERS = "ETH_55,5800258894"
 SHOP_URL = "https://pavl1k999.github.io/HornHubb/"
 SHEET_HOOK = "https://script.google.com/macros/s/AKfycbyJ76zkKy6f6FXxMT182EfZ-lCA6_LqeRbd3XHvB83hjl9bWU33NW8RzR-aeY8RD-hpRg/exec"
 DISTRICTS = "Bemowo,Ożarów,Ursus"

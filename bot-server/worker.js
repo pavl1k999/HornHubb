@@ -16,6 +16,8 @@
  * Настройки (Cloudflare → Worker → Settings → Variables):
  *   BOT_TOKEN   — токен бота (секрет; вставляет владелец, в код и GitHub не попадает)
  *   OWNER_IDS   — номера Telegram владельцев через запятую: подключают группы, видят всю статистику
+ *   ALLOW_USERS — свои люди через запятую: номер аккаунта Telegram или ник без @. Бот пускает их с любым
+ *                 языком Telegram и даже если они заблокированы в таблице (как OWNER_IDS / OWNER_USERNAMES в js/app.js)
  *   SHOP_URL    — адрес магазина (кнопка «Открыть магазин»)
  *   SHEET_HOOK  — ссылка на скрипт Google-таблицы (список подписчиков и блокировки), можно пусто
  *   DISTRICTS   — районы через запятую (по умолчанию Bemowo,Ożarów,Ursus)
@@ -192,7 +194,7 @@ async function migrate(db) {
 }
 
 let schemaReady = false;
-const memo = { staff: new Map(), botUser: null, secret: null };
+const memo = { staff: new Map(), botUser: null, secret: null, allow: new Set() };
 
 async function context(env, ctx) {
   const cfg = {
@@ -203,10 +205,12 @@ async function context(env, ctx) {
     remindMin: Number(env.REMIND_MIN || DEFAULTS.REMIND_MIN),
     answerMin: ((v) => (Number.isFinite(v) && v >= 0 ? v : 60))(Number(env.ANSWER_REMIND_MIN ?? DEFAULTS.ANSWER_REMIND_MIN)),
     owners: String(env.OWNER_IDS || '').split(',').map((s) => Number(s.trim())).filter(Boolean),
+    allow: String(env.ALLOW_USERS || '').split(',').map((s) => s.trim().replace(/^@/, '').toLowerCase()).filter(Boolean),
     shopUrl: env.SHOP_URL || '',
     tz: env.TZ || DEFAULTS.TZ,
   };
   const C = { env, ctx, db: env.DB, cfg, now: Date.now(), api: (env.TG_API || 'https://api.telegram.org').replace(/\/$/, '') };
+  memo.allow = new Set(cfg.allow);
   if (!schemaReady) {
     await env.DB.exec(SCHEMA.replace(/\n(?!CREATE)/g, ' ').trim());
     await migrate(env.DB);
@@ -250,7 +254,9 @@ function langBlocked(C, code) {
   if (!l || !C.cfg.langs.length) return false;
   return !C.cfg.langs.some((a) => l === a || l.startsWith(`${a}-`));
 }
-const isBanned = (u) => Boolean(u && (u.banned || u.sheet_banned));
+// Свои люди (ALLOW_USERS — номер или ник): пускаем с любым языком Telegram и даже если заблокированы в таблице
+const isAllowed = (u) => Boolean(u && (memo.allow.has(String(u.id)) || (u.username && memo.allow.has(String(u.username).toLowerCase()))));
+const isBanned = (u) => Boolean(u && (u.banned || (u.sheet_banned && !isAllowed(u))));
 const shopButton = (C, L) => (C.cfg.shopUrl ? { inline_keyboard: [[{ text: L.shop, web_app: { url: C.cfg.shopUrl } }]] } : undefined);
 const userLabel = (u) => (u.username ? `@${u.username}` : `${u.name || 'Без имени'} (без ника)`);
 
@@ -474,7 +480,7 @@ async function onPrivate(C, m) {
   const user = await upsertUser(C, from);
   const L = T[langOf(user.lang)];
   syncSheet(C, from, summary(m), user);
-  if (isBanned(user) || langBlocked(C, from.language_code)) {
+  if (isBanned(user) || (!isAllowed(from) && langBlocked(C, from.language_code))) {
     if ((m.text || '').startsWith('/start')) await tg(C, 'sendMessage', { chat_id: from.id, text: L.denied });
     return;
   }
@@ -1064,7 +1070,7 @@ async function apiOrder(C, body) {
   const o = cleanOrder(C, body.order);
   if (!o) return { ok: false, error: 'bad' };
   const user = await upsertUser(C, from, { district: o.district });
-  if (isBanned(user) || langBlocked(C, from.language_code)) return { ok: false, error: 'denied' };
+  if (isBanned(user) || (!isAllowed(from) && langBlocked(C, from.language_code))) return { ok: false, error: 'denied' };
   const group = await getGroup(C, o.district);
   if (!group) return { ok: false, error: 'noGroup' };
   const recent = await one(C, 'SELECT created_at FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 1', user.id);
@@ -1436,11 +1442,16 @@ const BCAST_MEMO = [
 
 // Кому уходит: все пользователи бота, кроме заблокированных у нас, заблокировавших бота и с закрытым языком Telegram
 function audience(C) {
-  const where = ['COALESCE(blocked, 0) = 0', 'COALESCE(banned, 0) = 0', 'COALESCE(sheet_banned, 0) = 0'];
-  const args = [];
+  // свои люди (ALLOW_USERS) получают рассылку с любым языком и даже если заблокированы в таблице
+  const marks = C.cfg.allow.map(() => '?').join(', ');
+  const own = C.cfg.allow.length ? `(CAST(id AS TEXT) IN (${marks}) OR lower(COALESCE(username, '')) IN (${marks}))` : '0';
+  const ownArgs = [...C.cfg.allow, ...C.cfg.allow];
+  const where = ['COALESCE(blocked, 0) = 0', 'COALESCE(banned, 0) = 0', `(COALESCE(sheet_banned, 0) = 0 OR ${own})`];
+  const args = [...ownArgs];
   if (C.cfg.langs.length) {
-    where.push(`(COALESCE(lang, '') = '' OR ${C.cfg.langs.map(() => '(lower(lang) = ? OR lower(lang) LIKE ?)').join(' OR ')})`);
+    where.push(`(COALESCE(lang, '') = '' OR ${C.cfg.langs.map(() => '(lower(lang) = ? OR lower(lang) LIKE ?)').join(' OR ')} OR ${own})`);
     for (const l of C.cfg.langs) args.push(l, `${l}-%`);
+    args.push(...ownArgs);
   }
   return [where.join(' AND '), args];
 }

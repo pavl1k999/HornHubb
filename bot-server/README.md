@@ -189,6 +189,7 @@
 |---|---|---|
 | `BOT_TOKEN` | секрет | Токен бота. Вводит только владелец, тип Secret |
 | `OWNER_IDS` | `1271298179` | Telegram ID владельцев через запятую: `/bind`, `/stats all`, предупреждения |
+| `ALLOW_USERS` | `ETH_55,5800258894` | Свои люди: номер Telegram или ник без @. Бот пускает их с любым языком Telegram и даже если они заблокированы в таблице (`/ban` менеджера действует) |
 | `DISTRICTS` | `Bemowo,Ożarów,Ursus` | Районы — как `DISTRICTS` в `js/app.js` |
 | `SHOP_URL` | `https://pavl1k999.github.io/HornHubb/` | Магазин для кнопки «Открыть магазин» |
 | `SHEET_HOOK` | ссылка на скрипт таблицы | Та же, что `SUBSCRIBERS_URL` в `js/app.js` |
