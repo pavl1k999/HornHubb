@@ -25,21 +25,18 @@ const SHOP_OPEN_MSG = {
       '• Заказ теперь уходит сразу: нажмите «Отправить заказ» — его получит менеджер вашего района. Копировать и пересылать ничего не нужно.\n' +
       '• Подтверждение придёт сюда, в чат с ботом. Здесь же менеджер напишет вам и уточнит, во сколько вы заберёте заказ.\n' +
       '• Новый район — Ursus.\n\n' +
-      '🛍 Магазин — кнопка ниже (открывается только в Telegram).\n' +
       '💬 Вопрос менеджеру — просто напишите сюда.', button: '🛍 Открыть магазин' },
   uk: { text: '✅ Технічні роботи закінчилися — магазин знову відкритий!\n\n' +
       'Що нового:\n' +
       '• Замовлення тепер надсилається одразу: натисніть «Надіслати замовлення» — його отримає менеджер вашого району. Нічого копіювати й пересилати не потрібно.\n' +
       '• Підтвердження прийде сюди, в чат із ботом. Тут же менеджер напише вам і уточнить, о котрій ви заберете замовлення.\n' +
       '• Новий район — Ursus.\n\n' +
-      '🛍 Магазин — кнопка нижче (відкривається тільки в Telegram).\n' +
       '💬 Питання менеджеру — просто напишіть сюди.', button: '🛍 Відкрити магазин' },
   en: { text: '✅ Maintenance is over — the shop is open again!\n\n' +
       'What’s new:\n' +
       '• Orders now go straight through: tap “Send order” and the manager of your district gets it. No need to copy or forward anything.\n' +
       '• The confirmation will arrive here, in the chat with the bot. The manager will write to you here to agree on when you pick up the order.\n' +
       '• New district — Ursus.\n\n' +
-      '🛍 The shop — button below (opens only in Telegram).\n' +
       '💬 Question for the manager — just write here.', button: '🛍 Open the shop' },
 };
 // Сервер бота поддержки (bot-server). Если сервер сам представился таблице (свойство скрипта botServer), берётся оттуда.
