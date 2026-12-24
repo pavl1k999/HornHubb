@@ -45,6 +45,8 @@ const SHOP_OPEN_MSG = {
       '🛍 The shop — button below (opens only in Telegram).\n' +
       '💬 Question for the manager — just write here.', button: '🛍 Open the shop' },
 };
+// Сервер бота поддержки (bot-server). Если сервер сам представился таблице (свойство скрипта botServer), берётся оттуда.
+const BOT_SERVER = 'https://hornhub-bot.hornhub.workers.dev';
 const TIME_BUDGET_MS = 5 * 60 * 1000; // Apps Script даёт 6 минут на запуск — останавливаемся заранее
 const DELETE_DEPTH = 100;             // сколько последних сообщений в каждом чате пытаться удалить
 
@@ -54,6 +56,7 @@ function onOpen() {
     .addItem('🧹 Удалить спам у всех (последние 48 часов)', 'cleanupSpam')
     .addItem('📣 Разослать сообщение всем', 'broadcast')
     .addItem('✅ Сообщить всем: магазин открыт', 'announceShopOpen')
+    .addItem('👥 Передать подписчиков боту', 'sendSubsToBot')
     .addSeparator()
     .addItem('🛡 Включить сторожа бота (раз в час)', 'installGuard')
     .addItem('ℹ️ Проверить бота', 'checkBot')
@@ -365,6 +368,64 @@ function announceShopOpen() {
   });
 }
 
+/* ── 👥 Передать подписчиков боту ─────────────────────────
+   Ветка «📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!» в группах рассылает через сервер бота — всем, кого он знает.
+   Передаём ему весь лист «Подписчики», чтобы сообщение из ветки дошло до всех. Дальше раз в час это делает сторож.
+   Запрос подписан токеном бота — сервер проверяет подпись тем же токеном. */
+function botServer_() {
+  const saved = PropertiesService.getScriptProperties().getProperty('botServer') || '';
+  return (/^https?:\/\//.test(saved) ? saved : BOT_SERVER).replace(/\/tg\/?$/, '').replace(/\/+$/, '');
+}
+
+function pushSubsToBot_() {
+  const sh = subsSheet_();
+  const last = sh.getLastRow();
+  const rows = last < 2 ? [] : sh.getRange(2, 1, last - 1, 7).getValues();
+  const time = function (v) { return v instanceof Date ? v.getTime() : 0; };
+  const list = rows
+    .filter(function (r) { return /^\d+$/.test(String(r[0]).trim()) && String(r[6]) !== 'заблокировал бота'; })
+    .map(function (r) {
+      return { id: String(r[0]).trim(), username: String(r[1]), name: String(r[2]), lang: String(r[3]),
+        first: time(r[4]), seen: time(r[5]), banned: isBanned_(r[6]) };
+    });
+  const token = token_();
+  let out = { ok: true, got: 0, added: 0, total: 0, reach: 0 }, added = 0, got = 0;
+  for (let i = 0; i === 0 || i < list.length; i += 500) {
+    const subs = JSON.stringify(list.slice(i, i + 500));
+    const ts = String(Math.floor(Date.now() / 1000));
+    const res = UrlFetchApp.fetch(botServer_() + '/subs', {
+      method: 'post', contentType: 'text/plain', muteHttpExceptions: true,
+      payload: JSON.stringify({ ts: ts, subs: subs, sig: hmacHex_('subs\n' + ts + '\n' + subs, token) }),
+    });
+    try { out = JSON.parse(res.getContentText()); } catch (e) { out = { ok: false, error: 'HTTP ' + res.getResponseCode() }; }
+    if (!out.ok) return out;
+    added += out.added; got += out.got;
+  }
+  out.added = added; out.got = got;
+  return out;
+}
+
+function sendSubsToBot() {
+  const ui = SpreadsheetApp.getUi();
+  let r;
+  try { r = pushSubsToBot_(); } catch (e) { r = { ok: false, error: String(e) }; }
+  if (!r.ok) {
+    ui.alert('Не получилось передать подписчиков боту',
+      r.error === 'sig' ? 'Сервер бота не принял подпись: BOT_TOKEN в свойствах скрипта не такой, как у сервера бота в Cloudflare. ' +
+        'Вставьте в обоих местах один и тот же (новый) токен.' : 'Ответ сервера: ' + r.error + '. Попробуйте ещё раз через минуту.',
+      ui.ButtonSet.OK);
+    return;
+  }
+  // раз в час новых подписчиков передаёт сторож — включаем его, если он ещё не включён
+  const guard = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'guardBot'; });
+  if (!guard) ScriptApp.newTrigger('guardBot').timeBased().everyHours(1).create();
+  ui.alert('Готово',
+    'Передано из таблицы: ' + r.got + ' (новых для бота: ' + r.added + ').\n' +
+    'Сообщение из ветки «📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!» теперь получат: ' + r.reach + ' чел. ' +
+    '(кроме заблокированных и тех, у кого Telegram не на украинском, русском или английском).\n\n' +
+    'Новых подписчиков бот будет получать сам раз в час.', ui.ButtonSet.OK);
+}
+
 /* ── ℹ️ Проверить бота ───────────────────────────────────── */
 function checkBot() {
   const ui = SpreadsheetApp.getUi();
@@ -449,6 +510,7 @@ function collectFromUpdates_() {
 
 function guardBot() {
   collectFromUpdates_();
+  try { pushSubsToBot_(); } catch (e) { console.warn('подписчики → бот: ' + e); }
   const alerts = guardReport_();
   if (!alerts.length) return;
   const props = PropertiesService.getScriptProperties();

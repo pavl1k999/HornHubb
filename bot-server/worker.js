@@ -153,6 +153,7 @@ export default {
       }
       if (url.pathname === '/order' && request.method === 'POST') return cors(json(await apiOrder(C, await readJson(request))));
       if (url.pathname === '/hello' && request.method === 'POST') return cors(json(await apiHello(C, await readJson(request))));
+      if (url.pathname === '/subs' && request.method === 'POST') return json(await apiSubs(C, await request.text()));
       if (url.pathname === '/setup') return text(await setup(C, `${url.origin}/tg`));
       return text('HORN HUB bot: работает');
     } catch (e) {
@@ -1119,6 +1120,41 @@ async function apiHello(C, body) {
   await upsertUser(C, from, { district: body.district });
   const me = await botUser(C);
   return { ok: true, bot: me.username || null };
+}
+
+/* ── Подписчики из Google-таблицы ── */
+// Таблица передаёт свой лист «Подписчики» (кнопка в меню таблицы и сторож раз в час), чтобы сообщение
+// из ветки «📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!» дошло и до тех, кто открывал магазин или писал боту
+// до подключения этого сервера. Запрос подписан токеном бота — чужой не пройдёт.
+// Тех, кого бот уже знает, не переписываем: берём только блокировку из таблицы и язык, если его не было.
+const SUBS_MAX = 1000; // человек за один запрос (таблица шлёт порциями по 500)
+async function apiSubs(C, raw) {
+  let body;
+  try { body = JSON.parse(raw); } catch { return { ok: false, error: 'bad' }; }
+  const ts = Number(body.ts), subs = String(body.subs || '');
+  if (!ts || Math.abs(C.now / 1000 - ts) > 600) return { ok: false, error: 'time' };
+  if (!sameText(hex(await hmac(C.env.BOT_TOKEN, `subs\n${ts}\n${subs}`)), String(body.sig || ''))) return { ok: false, error: 'sig' };
+  let list;
+  try { list = JSON.parse(subs); } catch { return { ok: false, error: 'bad' }; }
+  if (!Array.isArray(list) || list.length > SUBS_MAX) return { ok: false, error: 'bad' };
+  const time = (v) => (Number(v) > 0 && Number(v) <= C.now ? Math.floor(Number(v)) : C.now);
+  const rows = list.filter((x) => x && /^\d{1,16}$/.test(String(x.id).trim())).map((x) => ({
+    id: Number(String(x.id).trim()), u: String(x.username || '').trim().replace(/^@/, '').slice(0, 64) || null,
+    n: String(x.name || '').trim().slice(0, 100), l: String(x.lang || '').trim().slice(0, 16), b: x.banned ? 1 : 0,
+    f: time(x.first), s: time(x.seen || x.first),
+  }));
+  const before = (await one(C, 'SELECT COUNT(*) AS n FROM users')).n;
+  if (rows.length) {
+    await run(C, `INSERT INTO users (id, username, name, lang, sheet_banned, first_seen, last_seen)
+      SELECT json_extract(value, '$.id'), json_extract(value, '$.u'), json_extract(value, '$.n'), json_extract(value, '$.l'),
+        json_extract(value, '$.b'), json_extract(value, '$.f'), json_extract(value, '$.s') FROM json_each(?) WHERE true
+      ON CONFLICT(id) DO UPDATE SET sheet_banned = excluded.sheet_banned, lang = COALESCE(NULLIF(users.lang, ''), excluded.lang)
+      WHERE COALESCE(users.sheet_banned, 0) <> excluded.sheet_banned OR (COALESCE(users.lang, '') = '' AND excluded.lang <> '')`,
+    JSON.stringify(rows));
+  }
+  const [where, args] = audience(C);
+  const after = await one(C, `SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM users WHERE ${where}) AS reach FROM users`, ...args);
+  return { ok: true, got: rows.length, added: after.n - before, total: after.n, reach: after.reach };
 }
 
 /* ── Статистика ── */
