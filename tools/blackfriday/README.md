@@ -16,7 +16,7 @@
 
 | Файл | Что это |
 |---|---|
-| `tools/globe/rhino.blend` | исходная модель из Blender |
+| `tools/model/rhino.blend` | исходная модель из Blender |
 | `tools/blackfriday/render.py` | сцена (камера, пол, свет) и рендер слоёв |
 | `tools/blackfriday/post.py` | сборка слоёв в картинки для сайта |
 | `images/blackfriday/*.webp` | слои света, силуэт и готовая картинка — их грузит сайт |
@@ -25,8 +25,8 @@
 
 ```sh
 pip install bpy==5.2.3 numpy pillow
-python tools/blackfriday/render.py mask   tools/globe/rhino.blend /tmp/bf_mask   # лицо: должно быть 0 пикселей
-python tools/blackfriday/render.py passes tools/globe/rhino.blend /tmp/bf_out    # ~10 минут на 4 ядрах
+python tools/blackfriday/render.py mask   tools/model/rhino.blend /tmp/bf_mask   # лицо: должно быть 0 пикселей
+python tools/blackfriday/render.py passes tools/model/rhino.blend /tmp/bf_out    # ~10 минут на 4 ядрах
 python tools/blackfriday/post.py /tmp/bf_out images/blackfriday
 ```
 

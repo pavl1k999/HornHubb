@@ -1407,16 +1407,11 @@ function renderMaintenance() {
 // 3D-сцену грузим после показа страницы; пока грузится (и если 3D недоступно) — картинка той же сцены.
 // live — кому поставить is-live, когда сцена готова; hint — подсказка «Нажми на шарик»; gx — где шар по ширине.
 function mountGlobe(box, { live, hint, gx, onView } = {}) {
-  if (THEME !== 'newyear' || !box || reducedMotion() || !window.WebGLRenderingContext) return;
+  if (THEME !== 'newyear' || !box || reducedMotion() || !window.WebGL2RenderingContext) return;
   const start = () => {
-    const glb = fetch(`models/rhino.glb${ASSET_V}`).then((r) => {
-      if (!r.ok) throw new Error(`model ${r.status}`);
-      return r.arrayBuffer();
-    });
-    glb.catch(() => {});
     import(`./globe.js${ASSET_V}`).then((m) => m.mountGlobe({
       container: box,
-      glb,
+      src: (format) => `models/globe-${format}.bin${ASSET_V}`,
       gx,
       onView,
       onReady: () => {
