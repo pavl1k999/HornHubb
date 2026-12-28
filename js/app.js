@@ -15,7 +15,7 @@
      название, где всё кроме латиницы и цифр заменено на "_":
        "P&B Cloud" → P_B_Cloud.png,  "Love 777" → Love_777.png
    • Порядок вкусов не меняйте: от него зависят id товаров,
-     а по id у покупателей хранятся корзина и избранное.
+     а по id у покупателей хранятся бронь (cart) и избранное.
    • Закончился вкус — добавьте его название в soldOut.
    • Закончился весь бренд — допишите ему hidden: true, он пропадёт
      с сайта. Вернуть — удалить эту строку.
@@ -33,13 +33,15 @@ const SHEET_URL = '';
 const SUBSCRIBERS_URL = 'https://script.google.com/macros/s/AKfycbyJ76zkKy6f6FXxMT182EfZ-lCA6_LqeRbd3XHvB83hjl9bWU33NW8RzR-aeY8RD-hpRg/exec';
 
 // Адрес сервера бота поддержки (bot-server/README.md), например 'https://hornhub-bot.имя.workers.dev'.
-// Пока пусто — заказ, как раньше, уходит текстом в личку @gystds. Когда заполнено — заказ и
+// Пока пусто — бронь, как раньше, уходит текстом в личку @gystds. Когда заполнено — бронь и
 // «Написать консультанту» идут через бота в группу менеджеров выбранного района.
-// Если сервер не ответил или группа района ещё не подключена — заказ сам уйдёт старым способом.
+// Если сервер не ответил или группа района ещё не подключена — бронь сама уйдёт старым способом.
+// Магазин ничего не продаёт, только бронирует: покупка и оплата — при встрече. В коде бронь — cart
+// (список, который собирает покупатель) и order (отправленная).
 const BOT_API = 'https://hornhub-bot.hornhub.workers.dev';
 
 // Районы Варшавы. Окно выбора района показывается при первом входе, дальше район
-// запоминается. От района зависят цены (см. sale в CATALOG), район попадает в текст заказа.
+// запоминается. От района зависят цены (см. sale в CATALOG), район попадает в текст брони.
 // Новый район — просто допишите название в список.
 const DISTRICTS = ['Bemowo', 'Ożarów', 'Ursus'];
 
@@ -81,7 +83,7 @@ const ALLOWED_LANGS = ['uk', 'ru', 'en'];
 // Надёжнее номер аккаунта Telegram: ник можно сменить или занять, номер — нет.
 // 1271298179 — @pvlenemy, 5800258894 — @willvikkks (vlada). Ещё человек — допишите его номер через запятую
 // (номер есть в таблице подписчиков). Своих людей (не владельца) впишите и в ALLOW_USERS в bot-server/wrangler.toml —
-// чтобы и бот принимал от них заказы с любым языком Telegram.
+// чтобы и бот принимал от них брони с любым языком Telegram.
 const OWNER_IDS = [1271298179, 5800258894];
 // Если номера человека пока нет — его ник без @. Сменит ник — доступ пропадёт: тогда впишите номер в OWNER_IDS.
 const OWNER_USERNAMES = ['ETH_55'];
@@ -265,47 +267,51 @@ const I18N = {
     tgOnlyText: 'Магазин работает только внутри Telegram\u00a0— откройте его через нашего бота.',
     all: 'Все товары', liquid: 'Жидкости', disposable: 'Одноразки', pod: 'Pod-системы', cartridge: 'Картриджи',
     menu: 'Меню', back: 'Назад', close: 'Закрыть', language: 'Язык', currency: 'Валюта',
-    addToCart: 'В корзину', outOfStock: 'Нет в наличии', inStock: 'В наличии',
+    addToCart: 'В бронь', outOfStock: 'Нет в наличии', inStock: 'В наличии',
     favorites: 'Избранное', favEmpty: 'В избранном пусто', favEmptyHint: 'Нажмите ♡ на товаре, чтобы сохранить его здесь',
     favAdded: 'Добавлено в избранное', favRemoved: 'Убрано из избранного',
     toCatalog: 'В каталог', notFound: 'Ничего не найдено', notFoundHint: 'Попробуйте сбросить фильтры',
     resetFilters: 'Сбросить фильтры',
-    cart: 'Корзина', toCart: 'Корзина', emptyCart: 'Корзина пуста', emptyCartHint: 'Добавьте вкусы из каталога — они появятся здесь',
-    clearCart: 'Очистить', cartCleared: 'Корзина очищена', undo: 'Вернуть',
-    addedToCart: 'Добавлено в корзину', removedFromCart: 'Товар удалён',
-    comment: 'Комментарий к заказу', commentPh: 'Удобное время, пожелания…',
+    cart: 'Бронь', toCart: 'Бронь', emptyCart: 'Вы ещё ничего не выбрали', emptyCartHint: 'Добавьте вкусы из каталога — они появятся здесь',
+    clearCart: 'Очистить', cartCleared: 'Список очищен', undo: 'Вернуть',
+    addedToCart: 'Добавлено в бронь', removedFromCart: 'Товар удалён',
+    comment: 'Комментарий к брони', commentPh: 'Удобное время, пожелания…',
     catalogUpdated: 'Цены обновлены: {time}',
     saleLabel: 'Распродажа', saleLabelHalloween: 'Хэллоуин', saleLiveLabel: 'Распродажа идёт', saleLiveShort: 'Идёт',
     saleOfferAny: 'Большая распродажа', saleStartsIn: 'до старта', saleEndsIn: 'до конца',
     units: ['д', 'ч', 'мин', 'сек'],
     bfHint: 'Веди пальцем — двигай свет · нажми — вспышка',
-    district: 'Район', districtTitle: 'Район доставки', districtRequired: 'Выберите район, чтобы оформить заказ',
+    district: 'Район', districtTitle: 'Район встречи', districtRequired: 'Выберите район, чтобы забронировать',
     gateTitle: 'Выберите ваш район', gateSub: 'Варшава',
     districtChanged: 'Район: {d}',
-    itemsSum: 'Товары, {n} шт.', discount: 'Скидка', total: 'Итого', checkout: 'Оформить заказ',
-    contactAdmin: 'Написать консультанту', unavailable: 'Нет в наличии — не войдёт в заказ',
+    itemsSum: 'Товары, {n} шт.', discount: 'Скидка', total: 'К оплате при встрече', checkout: 'Забронировать',
+    bookNote: 'Здесь можно только забронировать: решаете и платите при встрече, только наличными. Возьмите документ — продаём только с 18 лет.',
+    contactAdmin: 'Написать консультанту', unavailable: 'Нет в наличии — не войдёт в бронь',
     contactTitle: 'Написать консультанту', contactText: 'Теперь можно просто написать боту в чат — сообщение сразу придёт менеджерам.',
     contactGo: 'Перейти в чат', contactOk: 'Понятно', contactSupport: 'Написать в поддержку',
     newsTitle: 'Что нового в магазине',
-    news1: 'Заказ теперь уходит сразу: нажмите «Отправить заказ» — его получит менеджер вашего района. Копировать и пересылать ничего не нужно.',
-    news2: 'Подтверждение придёт в чат с ботом. Там же менеджер напишет вам и уточнит, во сколько вы заберёте заказ. Оплата — только наличными.',
-    news3: 'Есть вопрос? Нажмите «Написать консультанту» или просто напишите боту в чат.',
-    news4: 'Новый район — Ursus.',
-    howtoTitle: 'Как оформить заказ',
-    howto1: 'Добавьте вкусы в корзину.',
-    howto2: 'В корзине нажмите «Оформить заказ», затем «Отправить заказ» — его сразу получит менеджер вашего района.',
-    howto3: 'Подтверждение придёт в чат с ботом. Там же менеджер напишет вам — договоритесь, во сколько заберёте заказ. Оплата — только наличными.',
-    howto4: 'Есть вопрос? Нажмите «Написать консультанту» или просто напишите боту в чат.',
+    news1: 'Это бронь, а не покупка: нажмите «Отправить бронь» — её сразу получит менеджер вашего района. Копировать и пересылать ничего не нужно.',
+    news2: 'Подтверждение придёт в чат с ботом. Там же менеджер напишет, куда и во сколько подойти.',
+    news3: 'Решаете и платите при встрече, только наличными. Возьмите документ — продаём только с 18 лет.',
+    news4: 'Есть вопрос? Нажмите «Написать консультанту» или просто напишите боту в чат.',
+    news5: 'Новый район — Ursus.',
+    howtoTitle: 'Как забронировать',
+    howto1: 'Выберите вкусы в каталоге и нажмите «В бронь».',
+    howto2: 'Откройте «Бронь», нажмите «Забронировать», затем «Отправить бронь» — её сразу получит менеджер вашего района.',
+    howto3: 'Подтверждение придёт в чат с ботом. Там же менеджер напишет, куда и во сколько подойти.',
+    howto4: 'Решаете и платите при встрече, только наличными. Возьмите документ — продаём только с 18 лет.',
+    howto5: 'Есть вопрос? Нажмите «Написать консультанту» или просто напишите боту в чат.',
     introOk: 'Понятно',
-    orderTitle: 'Ваш заказ', orderNo: 'Заказ', step1: 'Нажмите «Отправить» — откроется чат с консультантом.',
-    step2: 'Текст заказа уже скопирован. Если он не подставился сам — просто вставьте его в сообщение.',
-    sendTelegram: 'Отправить в Telegram', copy: 'Скопировать текст', copied: 'Заказ скопирован ✅',
+    orderTitle: 'Ваша бронь', orderNo: 'Бронь', step1: 'Нажмите «Отправить» — откроется чат с консультантом.',
+    step2: 'Текст брони уже скопирован. Если он не подставился сам — просто вставьте его в сообщение.',
+    sendTelegram: 'Отправить в Telegram', copy: 'Скопировать текст', copied: 'Бронь скопирована ✅',
     copyFailed: 'Не удалось скопировать — выделите текст вручную',
-    step1Bot: 'Нажмите «Отправить заказ» — его сразу получит менеджер вашего района.',
-    step2Bot: 'Магазин закроется, а в чате с ботом сразу придёт подтверждение. Там же ответит менеджер.',
-    sendBot: 'Отправить заказ', sending: 'Отправляем…', orderSent: 'Заказ №{n} отправлен ✅',
-    orderTooFast: 'Заказ уже отправлен — подождите немного', orderDenied: 'Не удалось отправить заказ',
-    orderFallback: 'Бот недоступен — отправляем заказ консультанту напрямую',
+    step1Bot: 'Нажмите «Отправить бронь» — её сразу получит менеджер вашего района.',
+    step2Bot: 'Магазин закроется, а в чат с ботом придёт подтверждение. Там же менеджер напишет, куда и во сколько подойти.',
+    step3: 'Решаете и платите при встрече, только наличными. Возьмите документ: 18+.',
+    sendBot: 'Отправить бронь', sending: 'Отправляем…', orderSent: 'Бронь №{n} отправлена ✅',
+    orderTooFast: 'Бронь уже отправлена — подождите немного', orderDenied: 'Не удалось отправить бронь',
+    orderFallback: 'Бот недоступен — отправляем бронь консультанту напрямую',
     client: 'Клиент', pcs: 'шт.', moreFlavors: 'Другие вкусы {brand}',
     soldOutGroup: 'Нет в наличии', maxQty: 'Максимум {n} шт.',
     ageNote: '18+ · Продукция содержит никотин и предназначена только для совершеннолетних.',
@@ -325,47 +331,51 @@ const I18N = {
     tgOnlyText: 'Магазин працює лише всередині Telegram\u00a0— відкрийте його через нашого бота.',
     all: 'Всі товари', liquid: 'Рідини', disposable: 'Одноразки', pod: 'Pod-системи', cartridge: 'Картриджі',
     menu: 'Меню', back: 'Назад', close: 'Закрити', language: 'Мова', currency: 'Валюта',
-    addToCart: 'До кошика', outOfStock: 'Немає в наявності', inStock: 'В наявності',
+    addToCart: 'Додати', outOfStock: 'Немає в наявності', inStock: 'В наявності',
     favorites: 'Обране', favEmpty: 'В обраному порожньо', favEmptyHint: 'Натисніть ♡ на товарі, щоб зберегти його тут',
     favAdded: 'Додано в обране', favRemoved: 'Прибрано з обраного',
     toCatalog: 'До каталогу', notFound: 'Нічого не знайдено', notFoundHint: 'Спробуйте скинути фільтри',
     resetFilters: 'Скинути фільтри',
-    cart: 'Кошик', toCart: 'Кошик', emptyCart: 'Кошик порожній', emptyCartHint: 'Додайте смаки з каталогу — вони з’являться тут',
-    clearCart: 'Очистити', cartCleared: 'Кошик очищено', undo: 'Повернути',
-    addedToCart: 'Додано до кошика', removedFromCart: 'Товар видалено',
-    comment: 'Коментар до замовлення', commentPh: 'Зручний час, побажання…',
+    cart: 'Бронювання', toCart: 'Бронювання', emptyCart: 'Ви ще нічого не обрали', emptyCartHint: 'Додайте смаки з каталогу — вони з’являться тут',
+    clearCart: 'Очистити', cartCleared: 'Список очищено', undo: 'Повернути',
+    addedToCart: 'Додано до бронювання', removedFromCart: 'Товар видалено',
+    comment: 'Коментар до бронювання', commentPh: 'Зручний час, побажання…',
     catalogUpdated: 'Ціни оновлено: {time}',
     saleLabel: 'Розпродаж', saleLabelHalloween: 'Хелловін', saleLiveLabel: 'Розпродаж триває', saleLiveShort: 'Триває',
     saleOfferAny: 'Великий розпродаж', saleStartsIn: 'до старту', saleEndsIn: 'до кінця',
     units: ['д', 'год', 'хв', 'сек'],
     bfHint: 'Веди пальцем — рухай світло · натисни — спалах',
-    district: 'Район', districtTitle: 'Район доставки', districtRequired: 'Оберіть район, щоб оформити замовлення',
+    district: 'Район', districtTitle: 'Район зустрічі', districtRequired: 'Оберіть район, щоб забронювати',
     gateTitle: 'Оберіть ваш район', gateSub: 'Варшава',
     districtChanged: 'Район: {d}',
-    itemsSum: 'Товари, {n} шт.', discount: 'Знижка', total: 'Разом', checkout: 'Оформити замовлення',
-    contactAdmin: 'Написати консультанту', unavailable: 'Немає в наявності — не увійде в замовлення',
+    itemsSum: 'Товари, {n} шт.', discount: 'Знижка', total: 'До сплати при зустрічі', checkout: 'Забронювати',
+    bookNote: 'Тут можна лише забронювати: вирішуєте й платите при зустрічі, лише готівкою. Візьміть документ — продаємо лише з 18 років.',
+    contactAdmin: 'Написати консультанту', unavailable: 'Немає в наявності — не увійде до бронювання',
     contactTitle: 'Написати консультанту', contactText: 'Тепер можна просто написати боту в чат — повідомлення одразу прийде менеджерам.',
     contactGo: 'Перейти в чат', contactOk: 'Зрозуміло', contactSupport: 'Написати в підтримку',
     newsTitle: 'Що нового в магазині',
-    news1: 'Замовлення тепер надсилається одразу: натисніть «Надіслати замовлення» — його отримає менеджер вашого району. Нічого копіювати й пересилати не потрібно.',
-    news2: 'Підтвердження прийде в чат із ботом. Там же менеджер напише вам і уточнить, о котрій ви заберете замовлення. Оплата — лише готівкою.',
-    news3: 'Є питання? Натисніть «Написати консультанту» або просто напишіть боту в чат.',
-    news4: 'Новий район — Ursus.',
-    howtoTitle: 'Як оформити замовлення',
-    howto1: 'Додайте смаки до кошика.',
-    howto2: 'У кошику натисніть «Оформити замовлення», потім «Надіслати замовлення» — його одразу отримає менеджер вашого району.',
-    howto3: 'Підтвердження прийде в чат із ботом. Там же менеджер напише вам — домовтеся, о котрій заберете замовлення. Оплата — лише готівкою.',
-    howto4: 'Є питання? Натисніть «Написати консультанту» або просто напишіть боту в чат.',
+    news1: 'Це бронювання, а не покупка: натисніть «Надіслати бронювання» — його одразу отримає менеджер вашого району. Нічого копіювати й пересилати не потрібно.',
+    news2: 'Підтвердження прийде в чат із ботом. Там же менеджер напише, куди й о котрій підійти.',
+    news3: 'Вирішуєте й платите при зустрічі, лише готівкою. Візьміть документ — продаємо лише з 18 років.',
+    news4: 'Є питання? Натисніть «Написати консультанту» або просто напишіть боту в чат.',
+    news5: 'Новий район — Ursus.',
+    howtoTitle: 'Як забронювати',
+    howto1: 'Оберіть смаки в каталозі й натисніть «Додати».',
+    howto2: 'Відкрийте «Бронювання», натисніть «Забронювати», потім «Надіслати бронювання» — його одразу отримає менеджер вашого району.',
+    howto3: 'Підтвердження прийде в чат із ботом. Там же менеджер напише, куди й о котрій підійти.',
+    howto4: 'Вирішуєте й платите при зустрічі, лише готівкою. Візьміть документ — продаємо лише з 18 років.',
+    howto5: 'Є питання? Натисніть «Написати консультанту» або просто напишіть боту в чат.',
     introOk: 'Зрозуміло',
-    orderTitle: 'Ваше замовлення', orderNo: 'Замовлення', step1: 'Натисніть «Надіслати» — відкриється чат з консультантом.',
-    step2: 'Текст замовлення вже скопійовано. Якщо він не підставився сам — просто вставте його в повідомлення.',
-    sendTelegram: 'Надіслати в Telegram', copy: 'Скопіювати текст', copied: 'Замовлення скопійовано ✅',
+    orderTitle: 'Ваше бронювання', orderNo: 'Бронювання', step1: 'Натисніть «Надіслати» — відкриється чат з консультантом.',
+    step2: 'Текст бронювання вже скопійовано. Якщо він не підставився сам — просто вставте його в повідомлення.',
+    sendTelegram: 'Надіслати в Telegram', copy: 'Скопіювати текст', copied: 'Бронювання скопійовано ✅',
     copyFailed: 'Не вдалося скопіювати — виділіть текст вручну',
-    step1Bot: 'Натисніть «Надіслати замовлення» — його одразу отримає менеджер вашого району.',
-    step2Bot: 'Магазин закриється, а в чаті з ботом одразу прийде підтвердження. Там же відповість менеджер.',
-    sendBot: 'Надіслати замовлення', sending: 'Надсилаємо…', orderSent: 'Замовлення №{n} надіслано ✅',
-    orderTooFast: 'Замовлення вже надіслано — зачекайте трохи', orderDenied: 'Не вдалося надіслати замовлення',
-    orderFallback: 'Бот недоступний — надсилаємо замовлення консультанту напряму',
+    step1Bot: 'Натисніть «Надіслати бронювання» — його одразу отримає менеджер вашого району.',
+    step2Bot: 'Магазин закриється, а в чат із ботом прийде підтвердження. Там же менеджер напише, куди й о котрій підійти.',
+    step3: 'Вирішуєте й платите при зустрічі, лише готівкою. Візьміть документ: 18+.',
+    sendBot: 'Надіслати бронювання', sending: 'Надсилаємо…', orderSent: 'Бронювання №{n} надіслано ✅',
+    orderTooFast: 'Бронювання вже надіслано — зачекайте трохи', orderDenied: 'Не вдалося надіслати бронювання',
+    orderFallback: 'Бот недоступний — надсилаємо бронювання консультанту напряму',
     client: 'Клієнт', pcs: 'шт.', moreFlavors: 'Інші смаки {brand}',
     soldOutGroup: 'Немає в наявності', maxQty: 'Максимум {n} шт.',
     ageNote: '18+ · Продукція містить нікотин і призначена лише для повнолітніх.',
@@ -385,47 +395,51 @@ const I18N = {
     tgOnlyText: 'The shop works only inside Telegram\u00a0— open it via our bot.',
     all: 'All products', liquid: 'Liquids', disposable: 'Disposables', pod: 'Pod systems', cartridge: 'Cartridges',
     menu: 'Menu', back: 'Back', close: 'Close', language: 'Language', currency: 'Currency',
-    addToCart: 'Add to cart', outOfStock: 'Out of stock', inStock: 'In stock',
+    addToCart: 'Add', outOfStock: 'Out of stock', inStock: 'In stock',
     favorites: 'Favorites', favEmpty: 'No favorites yet', favEmptyHint: 'Tap ♡ on a product to save it here',
     favAdded: 'Added to favorites', favRemoved: 'Removed from favorites',
     toCatalog: 'Browse catalog', notFound: 'Nothing found', notFoundHint: 'Try resetting the filters',
     resetFilters: 'Reset filters',
-    cart: 'Cart', toCart: 'Cart', emptyCart: 'Your cart is empty', emptyCartHint: 'Add flavors from the catalog and they will show up here',
-    clearCart: 'Clear', cartCleared: 'Cart cleared', undo: 'Undo',
-    addedToCart: 'Added to cart', removedFromCart: 'Item removed',
-    comment: 'Order comment', commentPh: 'Preferred time, wishes…',
+    cart: 'Reservation', toCart: 'Reservation', emptyCart: 'Nothing selected yet', emptyCartHint: 'Add flavors from the catalog and they will show up here',
+    clearCart: 'Clear', cartCleared: 'List cleared', undo: 'Undo',
+    addedToCart: 'Added to reservation', removedFromCart: 'Item removed',
+    comment: 'Reservation comment', commentPh: 'Preferred time, wishes…',
     catalogUpdated: 'Prices updated: {time}',
     saleLabel: 'Sale', saleLabelHalloween: 'Halloween', saleLiveLabel: 'Sale is on', saleLiveShort: 'Live',
     saleOfferAny: 'Big sale', saleStartsIn: 'starts in', saleEndsIn: 'ends in',
     units: ['d', 'h', 'min', 'sec'],
     bfHint: 'Drag to move the light · tap for a flash',
-    district: 'District', districtTitle: 'Delivery district', districtRequired: 'Choose a district to place the order',
+    district: 'District', districtTitle: 'Meeting district', districtRequired: 'Choose a district to reserve',
     gateTitle: 'Choose your district', gateSub: 'Warsaw',
     districtChanged: 'District: {d}',
-    itemsSum: 'Items, {n} pcs', discount: 'Discount', total: 'Total', checkout: 'Checkout',
-    contactAdmin: 'Message consultant', unavailable: 'Out of stock — won’t be ordered',
+    itemsSum: 'Items, {n} pcs', discount: 'Discount', total: 'To pay in person', checkout: 'Reserve',
+    bookNote: 'You can only reserve here: you decide and pay in person, cash only. Bring your ID — we sell to adults (18+) only.',
+    contactAdmin: 'Message consultant', unavailable: 'Out of stock — won’t be reserved',
     contactTitle: 'Message consultant', contactText: 'You can now simply write to the bot in the chat — your message goes straight to our managers.',
     contactGo: 'Go to chat', contactOk: 'Got it', contactSupport: 'Contact support',
     newsTitle: 'What’s new in the shop',
-    news1: 'Orders now go straight through: tap “Send order” and the manager of your district gets it. No need to copy or forward anything.',
-    news2: 'A confirmation will appear in the chat with the bot. The manager will write to you there to agree on when you pick up the order. Cash only.',
-    news3: 'Got a question? Tap “Message consultant” or just write to the bot in the chat.',
-    news4: 'New district — Ursus.',
-    howtoTitle: 'How to place an order',
-    howto1: 'Add flavors to the cart.',
-    howto2: 'In the cart tap “Checkout”, then “Send order” — the manager of your district gets it right away.',
-    howto3: 'A confirmation will appear in the chat with the bot. The manager will write to you there — agree on when you pick up the order. Cash only.',
-    howto4: 'Got a question? Tap “Message consultant” or just write to the bot in the chat.',
+    news1: 'It’s a reservation, not a purchase: tap “Send reservation” and the manager of your district gets it right away. No need to copy or forward anything.',
+    news2: 'A confirmation will appear in the chat with the bot. The manager will write there where and when to come.',
+    news3: 'You decide and pay in person, cash only. Bring your ID — we sell to adults (18+) only.',
+    news4: 'Got a question? Tap “Message consultant” or just write to the bot in the chat.',
+    news5: 'New district — Ursus.',
+    howtoTitle: 'How to reserve',
+    howto1: 'Choose flavors in the catalog and tap “Add”.',
+    howto2: 'Open “Reservation”, tap “Reserve”, then “Send reservation” — the manager of your district gets it right away.',
+    howto3: 'A confirmation will appear in the chat with the bot. The manager will write there where and when to come.',
+    howto4: 'You decide and pay in person, cash only. Bring your ID — we sell to adults (18+) only.',
+    howto5: 'Got a question? Tap “Message consultant” or just write to the bot in the chat.',
     introOk: 'Got it',
-    orderTitle: 'Your order', orderNo: 'Order', step1: 'Tap “Send” — a chat with the consultant will open.',
-    step2: 'The order text is already copied. If it isn’t filled in automatically, just paste it into the message.',
-    sendTelegram: 'Send via Telegram', copy: 'Copy text', copied: 'Order copied ✅',
+    orderTitle: 'Your reservation', orderNo: 'Reservation', step1: 'Tap “Send” — a chat with the consultant will open.',
+    step2: 'The reservation text is already copied. If it isn’t filled in automatically, just paste it into the message.',
+    sendTelegram: 'Send via Telegram', copy: 'Copy text', copied: 'Reservation copied ✅',
     copyFailed: 'Couldn’t copy — please select the text manually',
-    step1Bot: 'Tap “Send order” — the manager of your district gets it right away.',
-    step2Bot: 'The shop will close and a confirmation will appear in the chat with the bot right away. The manager replies there too.',
-    sendBot: 'Send order', sending: 'Sending…', orderSent: 'Order #{n} sent ✅',
-    orderTooFast: 'Order already sent — please wait a moment', orderDenied: 'Couldn’t send the order',
-    orderFallback: 'The bot is unavailable — sending the order to the consultant directly',
+    step1Bot: 'Tap “Send reservation” — the manager of your district gets it right away.',
+    step2Bot: 'The shop will close and a confirmation will appear in the chat with the bot. The manager will write there where and when to come.',
+    step3: 'You decide and pay in person, cash only. Bring your ID: 18+.',
+    sendBot: 'Send reservation', sending: 'Sending…', orderSent: 'Reservation #{n} sent ✅',
+    orderTooFast: 'Reservation already sent — please wait a moment', orderDenied: 'Couldn’t send the reservation',
+    orderFallback: 'The bot is unavailable — sending the reservation to the consultant directly',
     client: 'Customer', pcs: 'pcs', moreFlavors: 'More {brand} flavors',
     soldOutGroup: 'Out of stock', maxQty: 'Max {n} pcs',
     ageNote: '18+ · Products contain nicotine and are intended for adults only.',
@@ -826,7 +840,7 @@ async function refreshFromSheet() {
   }
 }
 
-// Новые данные из таблицы: перестраиваем каталог, чистим корзину и избранное от исчезнувших товаров
+// Новые данные из таблицы: перестраиваем каталог, чистим бронь и избранное от исчезнувших товаров
 function applyCatalog(rows, districts) {
   useDistricts(districts);
   setProducts(rows);
@@ -875,10 +889,10 @@ const favorites = loadFavorites();
 
 const ui = {
   overlay: null,   // 'drawer' | 'sheet' | 'order' | 'gate' | 'contact' | 'intro'
-  introAfterGate: false, // новый покупатель: «Как оформить заказ» — сразу после выбора района
+  introAfterGate: false, // новый покупатель: «Как забронировать» — сразу после выбора района
   sheetId: null,
   order: null,
-  sending: false,  // заказ уходит на сервер бота
+  sending: false,  // бронь уходит на сервер бота
   shopScroll: 0,
 };
 
@@ -1298,7 +1312,7 @@ function renderCartBar() {
   els.cartBarSave.textContent = saved ? `${t('discount')}: −${money(saved)}` : itemsText(count);
 }
 
-/* ── Рендер: корзина ──────────────────────────────────── */
+/* ── Рендер: бронь ────────────────────────────────────── */
 function cartItemHTML({ id, qty }) {
   const p = productById.get(id);
   return `
@@ -1339,7 +1353,7 @@ function updateCartRow(id) {
 
 function renderSummary() {
   const { count, full, total, saved } = cartTotals();
-  els.cartHeadCount.textContent = count ? `· ${itemsText(count)}` : '';
+  els.cartHeadCount.textContent = count ? `· ${count}` : '';
   els.sumCountLabel.textContent = t('itemsSum', { n: count });
   els.sumFull.textContent = money(full);
   els.sumSaveRow.hidden = !saved;
@@ -1793,7 +1807,7 @@ function resetFilters() {
   syncBackButton();
 }
 
-/* ── Корзина: действия ────────────────────────────────── */
+/* ── Бронь: действия ──────────────────────────────────── */
 function setQty(id, qty) {
   const p = productById.get(id);
   if (!p) return;
@@ -1882,8 +1896,8 @@ function toggleFavorite(id) {
   showToast(t(on ? 'favAdded' : 'favRemoved'));
 }
 
-/* ── Оформление заказа ────────────────────────────────── */
-// manual — заказ уходит текстом в личку консультанта, тогда номер придумываем сами;
+/* ── Отправка брони ───────────────────────────────────── */
+// manual — бронь уходит текстом в личку консультанта, тогда номер придумываем сами;
 // через бота номер выдаёт сервер, а здесь только превью
 function buildOrder(existingId, manual = !botMode()) {
   const id = existingId || String(Date.now()).slice(-6);
@@ -2074,7 +2088,7 @@ async function sendOrderToBot() {
     showView('shop');
     renderAll();
     showToast(t('orderSent', { n: res.number }));
-    // Магазин закрывается, под ним — чат с ботом, где уже лежит подтверждение заказа.
+    // Магазин закрывается, под ним — чат с ботом, где уже лежит подтверждение брони.
     // Если покупатель ещё не запускал бота, ссылка ?start=o№ покажет «Start», и подтверждение придёт сразу.
     const bot = res.bot || botName();
     if (bot) openTelegramLink(`https://t.me/${bot}${res.dm ? '' : `?start=o${res.number}`}`);
@@ -2086,12 +2100,12 @@ async function sendOrderToBot() {
     showToast(t(res.error === 'tooFast' ? 'orderTooFast' : 'orderDenied'));
     return;
   }
-  // сервер не ответил или группа района не подключена — заказ уходит старым способом
+  // сервер не ответил или группа района не подключена — бронь уходит старым способом
   buildOrder(ui.order?.id, true);
   sendOrderManually(t('orderFallback'));
 }
 
-// В режиме бота меняем подсказки в окне заказа; копировать текст там не нужно
+// В режиме бота меняем подсказки в окне брони; копировать текст там не нужно
 function prepareBotMode() {
   const steps = els.order.querySelectorAll('.order-steps [data-i18n]');
   steps[0].dataset.i18n = 'step1Bot';
@@ -2100,12 +2114,12 @@ function prepareBotMode() {
   els.order.querySelector('[data-action="copy-order"]').hidden = true;
 }
 
-/* ── Окно при входе: «Что нового» или «Как оформить заказ» ─ */
+/* ── Окно при входе: «Что нового» или «Как забронировать» ── */
 // Кто уже заходил в магазин (район сохранён с прошлого раза) — видит, что изменилось.
-// Новый покупатель — как оформить заказ, сразу после выбора района. Окно показывается один раз:
+// Новый покупатель — как забронировать, сразу после выбора района. Окно показывается один раз:
 // отметка хранится в магазине и в облаке Telegram. Новая версия «Что нового» — поменяйте INTRO_SEEN.
 const INTRO_SEEN = '2026-12';
-const INTRO_ITEMS = { news: ['news1', 'news2', 'news3', 'news4'], howto: ['howto1', 'howto2', 'howto3', 'howto4'] };
+const INTRO_ITEMS = { news: ['news1', 'news2', 'news3', 'news4', 'news5'], howto: ['howto1', 'howto2', 'howto3', 'howto4', 'howto5'] };
 
 function introSeen(done) {
   if (storage.get('intro') === INTRO_SEEN) { done(true); return; }
@@ -2127,7 +2141,7 @@ function markIntroSeen() {
 }
 
 function showIntro(kind) {
-  if (!botMode()) return; // тексты — про заказ через бота
+  if (!botMode()) return; // тексты — про бронь через бота
   introSeen((seen) => {
     if (seen || ui.overlay) return; // покупатель уже открыл что-то другое — покажем в следующий раз
     els.intro.classList.toggle('is-news', kind === 'news');
@@ -2138,7 +2152,7 @@ function showIntro(kind) {
   });
 }
 
-/* ── Район доставки ───────────────────────────────────── */
+/* ── Район встречи ────────────────────────────────────── */
 // Кнопки создаются один раз, дальше только переключаем состояние — так не теряется фокус
 function renderDistricts() {
   els.districtOptions.innerHTML = DISTRICTS.map((d) => `
@@ -2255,7 +2269,7 @@ function hideToast() {
   els.toast.classList.remove('is-show');
 }
 
-/* ── Анимация «в корзину» ─────────────────────────────── */
+/* ── Анимация «в бронь» ───────────────────────────────── */
 function flyToCart(img) {
   if (!img || !img.complete || !img.naturalWidth || reducedMotion() || !img.animate) return;
   const from = img.getBoundingClientRect();

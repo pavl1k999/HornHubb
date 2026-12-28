@@ -22,20 +22,20 @@ const SHOP_URL = 'https://pavl1k999.github.io/HornHubb/';
 const SHOP_OPEN_MSG = {
   ru: { text: '✅ Технические работы окончились — магазин снова открыт!\n\n' +
       'Что нового:\n' +
-      '• Заказ теперь уходит сразу: нажмите «Отправить заказ» — его получит менеджер вашего района. Копировать и пересылать ничего не нужно.\n' +
-      '• Подтверждение придёт сюда, в чат с ботом. Здесь же менеджер напишет вам и уточнит, во сколько вы заберёте заказ.\n' +
+      '• Это бронь, а не покупка: нажмите «Отправить бронь» — её сразу получит менеджер вашего района. Копировать и пересылать ничего не нужно.\n' +
+      '• Подтверждение придёт сюда, в чат с ботом. Здесь же менеджер напишет, куда и во сколько подойти.\n' +
       '• Новый район — Ursus.\n\n' +
       '💬 Вопрос менеджеру — просто напишите сюда.', button: '🛍 Открыть магазин' },
   uk: { text: '✅ Технічні роботи закінчилися — магазин знову відкритий!\n\n' +
       'Що нового:\n' +
-      '• Замовлення тепер надсилається одразу: натисніть «Надіслати замовлення» — його отримає менеджер вашого району. Нічого копіювати й пересилати не потрібно.\n' +
-      '• Підтвердження прийде сюди, в чат із ботом. Тут же менеджер напише вам і уточнить, о котрій ви заберете замовлення.\n' +
+      '• Це бронювання, а не покупка: натисніть «Надіслати бронювання» — його одразу отримає менеджер вашого району. Нічого копіювати й пересилати не потрібно.\n' +
+      '• Підтвердження прийде сюди, в чат із ботом. Тут же менеджер напише, куди й о котрій підійти.\n' +
       '• Новий район — Ursus.\n\n' +
       '💬 Питання менеджеру — просто напишіть сюди.', button: '🛍 Відкрити магазин' },
   en: { text: '✅ Maintenance is over — the shop is open again!\n\n' +
       'What’s new:\n' +
-      '• Orders now go straight through: tap “Send order” and the manager of your district gets it. No need to copy or forward anything.\n' +
-      '• The confirmation will arrive here, in the chat with the bot. The manager will write to you here to agree on when you pick up the order.\n' +
+      '• It’s a reservation, not a purchase: tap “Send reservation” and the manager of your district gets it right away. No need to copy or forward anything.\n' +
+      '• The confirmation will arrive here, in the chat with the bot. The manager will write here where and when to come.\n' +
       '• New district — Ursus.\n\n' +
       '💬 Question for the manager — just write here.', button: '🛍 Open the shop' },
 };

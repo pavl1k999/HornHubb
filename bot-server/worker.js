@@ -1,14 +1,16 @@
 /**
  * HORN HUB — сервер бота (Cloudflare Worker).
  *
- * Один общий бот. Покупатель пишет боту как в обычный чат и оформляет заказы в магазине (Mini App).
- * Всё уходит в закрытую группу менеджеров его района: заказы — карточками в теме «📋 Заказы» с кнопками,
- * каждый покупатель — отдельная тема (появляется по «🙋 Беру» или когда покупатель сам напишет; новый заказ сам
- * тему не создаёт). По «🙋 Беру» бот сам предупреждает покупателя, что оплата только наличными, и спрашивает,
- * во сколько он заберёт заказ, а если тот молчит ANSWER_REMIND_MIN минут — напоминает.
+ * Один общий бот. Покупатель пишет боту как в обычный чат и бронирует товар в магазине (Mini App).
+ * Бот ничего не продаёт: ни оплаты, ни доставки в нём нет. Покупатель решает, платит (наличными) и показывает
+ * документ (18+) при встрече с менеджером. В коде и базе бронь называется order.
+ * Всё уходит в закрытую группу менеджеров его района: брони — карточками в теме «📋 Брони» с кнопками,
+ * каждый покупатель — отдельная тема (появляется по «🙋 Беру» или когда покупатель сам напишет; новая бронь сама
+ * тему не создаёт). По «🙋 Беру» бот сам предупреждает покупателя, что оплата при встрече и только наличными, просит
+ * взять документ и спрашивает, во сколько он заберёт товар, а если тот молчит ANSWER_REMIND_MIN минут — напоминает.
  * «✅ Выдан» и «❌ Отмена» появляются только после «🙋 Беру»; об отмене бот сообщает покупателю.
  * Менеджер пишет в тему — бот отправляет покупателю от своего имени (имя менеджера покупатель не видит).
- * У покупателя переписка удаляется по «✅ Выдан» и «❌ Отмена» (без заказа — через CLEAN_HOURS часов), у менеджеров
+ * У покупателя переписка удаляется по «✅ Выдан» и «❌ Отмена» (без брони — через CLEAN_HOURS часов), у менеджеров
  * остаётся. Покупателю бот об этом не пишет.
  * Ветка «📢 СООБЩЕНИЕ ВСЕМ УЧАСТНИКАМ!» в каждой группе: что администратор туда напишет, бот копией отправляет всем,
  * кто пользуется ботом (под сообщением — отчёт и кнопка «🗑 Удалить у всех»).
@@ -24,7 +26,7 @@
  *   SHEET_HOOK  — ссылка на скрипт Google-таблицы (список подписчиков и блокировки), можно пусто
  *   DISTRICTS   — районы через запятую (по умолчанию Bemowo,Ożarów,Ursus)
  *   CLEAN_HOURS — через сколько часов тишины чистить чат покупателя (по умолчанию 24)
- *   REMIND_MIN  — через сколько минут напомнить о новом заказе, который никто не взял (по умолчанию 10)
+ *   REMIND_MIN  — через сколько минут напомнить о новой брони, которую никто не взял (по умолчанию 10)
  *   ANSWER_REMIND_MIN — через сколько минут после «Беру» напомнить молчащему покупателю (по умолчанию 60, 0 — не напоминать)
  * База — Cloudflare D1, привязка DB. Таблицы создаются сами.
  *
@@ -43,8 +45,8 @@ const DEFAULTS = {
 };
 const HARD_DELETE_H = 44;   // старше — удаляем даже посреди разговора (Telegram даёт удалять только 48 часов)
 const DEAD_H = 47.5;        // старше — удалить уже нельзя, просто забываем
-const ORDER_GAP_MS = 15000; // не чаще одного заказа в 15 секунд от одного человека
-const ORDER_NO_BASE = 1000; // номера заказов начинаются с 1001
+const ORDER_GAP_MS = 15000; // не чаще одной брони в 15 секунд от одного человека
+const ORDER_NO_BASE = 1000; // номера броней начинаются с 1001
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT, name TEXT, lang TEXT, district TEXT,
@@ -83,79 +85,81 @@ CREATE TABLE IF NOT EXISTS bcast_msgs (bcast_id INTEGER, user_id INTEGER, msg_id
 /* ── Тексты для покупателя (на языке его Telegram) ─────────────────────── */
 const T = {
   ru: {
-    hello: '👋 Привет! Это <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка ниже.\n💬 Вопрос менеджеру — просто напишите сюда.\n🆘 Жалоба или проблема — «Служба поддержки».',
+    hello: '👋 Привет! Это <b>HORN HUB</b>.\n\n🛍 Выбрать и забронировать — кнопка ниже.\n🤝 Решаете и платите при встрече, только наличными. Возьмите документ — продаём только с 18 лет.\n💬 Вопрос менеджеру — просто напишите сюда.\n🆘 Жалоба или проблема — «Служба поддержки».',
     shop: '🛍 Открыть магазин',
     supportBtn: '🆘 Служба поддержки',
     support: '🆘 <b>Служба поддержки HORN HUB</b>\n\nНапишите, что случилось, — сообщение получит служба поддержки. Ответ придёт сюда, в этот чат.',
     supportClose: '✖️ Закрыть обращение',
-    supportEnd: '✅ Обращение закрыто. Вопрос по заказу — просто напишите сюда, ответит менеджер.',
+    supportEnd: '✅ Обращение закрыто. Вопрос по брони — просто напишите сюда, ответит менеджер.',
     opened: '✅ Доступ открыт! Магазин — кнопка ниже.',
     pickDistrict: '📍 Выберите ваш район — сообщение получит менеджер этого района:',
     district: '📍 Район: <b>{d}</b>. Менеджер ответит здесь.',
-    accepted: '✅ <b>Заказ №{n} принят!</b>',
-    total: '💰 Итого: <b>{t}</b>',
-    after: 'Менеджер скоро ответит здесь.',
-    taken: '👋 Здравствуйте! Менеджер взял в работу ваш заказ <b>№{n}</b>.\n\n⚠️ Оплата только наличными.\n\nВ какое время вы хотите забрать заказ?',
-    nudge: '⏰ Ваш заказ <b>№{n}</b> ещё актуален?\n\nЕсли да — напишите, пожалуйста, в какое время вы хотите его забрать.\n⚠️ Оплата только наличными.\n\nЕсли передумали — нажмите «❌ Отменить заказ».',
-    cancelBtn: '❌ Отменить заказ',
-    cancelled: '❌ Заказ <b>№{n}</b> отменён.\n\nЕсли он ещё нужен — оформите новый в магазине или напишите сюда.',
-    reopened: '↩️ Заказ <b>№{n}</b> снова в работе.',
-    closed: 'Этот заказ уже закрыт.',
+    accepted: '✅ <b>Бронь №{n} принята!</b>',
+    total: '💰 К оплате при встрече: <b>{t}</b>',
+    after: 'Менеджер скоро напишет, куда и во сколько подойти.\n\nЭто бронь, а не покупка: решаете и платите при встрече, только наличными. Возьмите документ — продаём только с 18 лет.',
+    taken: '👋 Здравствуйте! Менеджер взял в работу вашу бронь <b>№{n}</b>.\n\n⚠️ Оплата при встрече, только наличными. Возьмите документ: 18+.\n\nВ какое время вы хотите забрать товар?',
+    nudge: '⏰ Ваша бронь <b>№{n}</b> ещё актуальна?\n\nЕсли да — напишите, пожалуйста, в какое время вы хотите забрать товар.\n⚠️ Оплата при встрече, только наличными. Возьмите документ: 18+.\n\nЕсли передумали — нажмите «❌ Отменить бронь».',
+    cancelBtn: '❌ Отменить бронь',
+    cancelled: '❌ Бронь <b>№{n}</b> отменена.\n\nЕсли она ещё нужна — оформите новую в магазине или напишите сюда.',
+    reopened: '↩️ Бронь <b>№{n}</b> снова в работе.',
+    closed: 'Эта бронь уже закрыта.',
     denied: '⛔ Доступ закрыт.',
     notReady: '⏳ Чат с менеджером этого района ещё не подключён. Попробуйте чуть позже.',
   },
   uk: {
-    hello: '👋 Привіт! Це <b>HORN HUB</b>.\n\n🛍 Магазин — кнопка нижче.\n💬 Питання менеджеру — просто напишіть сюди.\n🆘 Скарга чи проблема — «Служба підтримки».',
+    hello: '👋 Привіт! Це <b>HORN HUB</b>.\n\n🛍 Обрати й забронювати — кнопка нижче.\n🤝 Вирішуєте й платите при зустрічі, лише готівкою. Візьміть документ — продаємо лише з 18 років.\n💬 Питання менеджеру — просто напишіть сюди.\n🆘 Скарга чи проблема — «Служба підтримки».',
     shop: '🛍 Відкрити магазин',
     supportBtn: '🆘 Служба підтримки',
     support: '🆘 <b>Служба підтримки HORN HUB</b>\n\nНапишіть, що сталося, — повідомлення отримає служба підтримки. Відповідь прийде сюди, в цей чат.',
     supportClose: '✖️ Закрити звернення',
-    supportEnd: '✅ Звернення закрито. Питання щодо замовлення — просто напишіть сюди, відповість менеджер.',
+    supportEnd: '✅ Звернення закрито. Питання щодо бронювання — просто напишіть сюди, відповість менеджер.',
     opened: '✅ Доступ відкрито! Магазин — кнопка нижче.',
     pickDistrict: '📍 Оберіть ваш район — повідомлення отримає менеджер цього району:',
     district: '📍 Район: <b>{d}</b>. Менеджер відповість тут.',
-    accepted: '✅ <b>Замовлення №{n} прийнято!</b>',
-    total: '💰 Разом: <b>{t}</b>',
-    after: 'Менеджер скоро відповість тут.',
-    taken: '👋 Добрий день! Менеджер узяв у роботу ваше замовлення <b>№{n}</b>.\n\n⚠️ Оплата лише готівкою.\n\nО котрій годині ви хочете забрати замовлення?',
-    nudge: '⏰ Ваше замовлення <b>№{n}</b> ще актуальне?\n\nЯкщо так — напишіть, будь ласка, о котрій годині ви хочете його забрати.\n⚠️ Оплата лише готівкою.\n\nЯкщо передумали — натисніть «❌ Скасувати замовлення».',
-    cancelBtn: '❌ Скасувати замовлення',
-    cancelled: '❌ Замовлення <b>№{n}</b> скасовано.\n\nЯкщо воно ще потрібне — оформіть нове в магазині або напишіть сюди.',
-    reopened: '↩️ Замовлення <b>№{n}</b> знову в роботі.',
-    closed: 'Це замовлення вже закрито.',
+    accepted: '✅ <b>Бронювання №{n} прийнято!</b>',
+    total: '💰 До сплати при зустрічі: <b>{t}</b>',
+    after: 'Менеджер скоро напише, куди й о котрій підійти.\n\nЦе бронювання, а не покупка: вирішуєте й платите при зустрічі, лише готівкою. Візьміть документ — продаємо лише з 18 років.',
+    taken: '👋 Добрий день! Менеджер узяв у роботу ваше бронювання <b>№{n}</b>.\n\n⚠️ Оплата при зустрічі, лише готівкою. Візьміть документ: 18+.\n\nО котрій годині ви хочете забрати товар?',
+    nudge: '⏰ Ваше бронювання <b>№{n}</b> ще актуальне?\n\nЯкщо так — напишіть, будь ласка, о котрій годині ви хочете забрати товар.\n⚠️ Оплата при зустрічі, лише готівкою. Візьміть документ: 18+.\n\nЯкщо передумали — натисніть «❌ Скасувати бронювання».',
+    cancelBtn: '❌ Скасувати бронювання',
+    cancelled: '❌ Бронювання <b>№{n}</b> скасовано.\n\nЯкщо воно ще потрібне — оформіть нове в магазині або напишіть сюди.',
+    reopened: '↩️ Бронювання <b>№{n}</b> знову в роботі.',
+    closed: 'Це бронювання вже закрито.',
     denied: '⛔ Доступ закрито.',
     notReady: '⏳ Чат з менеджером цього району ще не підключено. Спробуйте трохи пізніше.',
   },
   en: {
-    hello: '👋 Hi! This is <b>HORN HUB</b>.\n\n🛍 The shop — button below.\n💬 Question for the manager — just write here.\n🆘 Complaint or problem — “Support”.',
+    hello: '👋 Hi! This is <b>HORN HUB</b>.\n\n🛍 Choose and reserve — button below.\n🤝 You decide and pay in person, cash only. Bring your ID — we sell to adults (18+) only.\n💬 Question for the manager — just write here.\n🆘 Complaint or problem — “Support”.',
     shop: '🛍 Open the shop',
     supportBtn: '🆘 Support',
     support: '🆘 <b>HORN HUB Support</b>\n\nTell us what happened — your message goes to our support team. The reply will come here, in this chat.',
     supportClose: '✖️ Close request',
-    supportEnd: '✅ Request closed. Questions about an order — just write here, the manager will reply.',
+    supportEnd: '✅ Request closed. Questions about a reservation — just write here, the manager will reply.',
     opened: '✅ Access granted! The shop — button below.',
     pickDistrict: '📍 Choose your district — the message goes to that district’s manager:',
     district: '📍 District: <b>{d}</b>. The manager will reply here.',
-    accepted: '✅ <b>Order #{n} accepted!</b>',
-    total: '💰 Total: <b>{t}</b>',
-    after: 'The manager will reply here soon.',
-    taken: '👋 Hello! A manager has taken your order <b>#{n}</b>.\n\n⚠️ Payment is cash only.\n\nWhat time would you like to pick up your order?',
-    nudge: '⏰ Is your order <b>#{n}</b> still needed?\n\nIf so, please tell us what time you’d like to pick it up.\n⚠️ Payment is cash only.\n\nIf you’ve changed your mind, tap “❌ Cancel order”.',
-    cancelBtn: '❌ Cancel order',
-    cancelled: '❌ Order <b>#{n}</b> has been cancelled.\n\nIf you still need it, place a new one in the shop or write here.',
-    reopened: '↩️ Order <b>#{n}</b> is back in progress.',
-    closed: 'This order is already closed.',
+    accepted: '✅ <b>Reservation #{n} accepted!</b>',
+    total: '💰 To pay in person: <b>{t}</b>',
+    after: 'The manager will soon write where and when to come.\n\nThis is a reservation, not a purchase: you decide and pay in person, cash only. Bring your ID — we sell to adults (18+) only.',
+    taken: '👋 Hello! A manager has taken your reservation <b>#{n}</b>.\n\n⚠️ You pay in person, cash only. Bring your ID: 18+.\n\nWhat time would you like to pick it up?',
+    nudge: '⏰ Is your reservation <b>#{n}</b> still needed?\n\nIf so, please tell us what time you’d like to pick it up.\n⚠️ You pay in person, cash only. Bring your ID: 18+.\n\nIf you’ve changed your mind, tap “❌ Cancel reservation”.',
+    cancelBtn: '❌ Cancel reservation',
+    cancelled: '❌ Reservation <b>#{n}</b> has been cancelled.\n\nIf you still need it, make a new one in the shop or write here.',
+    reopened: '↩️ Reservation <b>#{n}</b> is back in progress.',
+    closed: 'This reservation is already closed.',
     denied: '⛔ Access denied.',
     notReady: '⏳ The chat with this district’s manager isn’t connected yet. Please try a bit later.',
   },
 };
 
 const STATUS = {
-  new: { icon: '🆕', label: 'новый — никто не взял' },
+  new: { icon: '🆕', label: 'новая — никто не взял' },
   taken: { icon: '💬', label: 'в работе' },
-  done: { icon: '✅', label: 'выдан' },
-  cancelled: { icon: '❌', label: 'отменён' },
+  done: { icon: '✅', label: 'товар выдан' },
+  cancelled: { icon: '❌', label: 'отменена' },
 };
+
+const ORDERS_TOPIC = '📋 Брони';
 
 const CONTENT_KEYS = ['text', 'photo', 'video', 'voice', 'video_note', 'sticker', 'document', 'audio', 'animation',
   'location', 'venue', 'contact', 'dice', 'poll'];
@@ -291,7 +295,7 @@ const shopButton = (C, L) => (C.cfg.shopUrl ? { inline_keyboard: [[{ text: L.sho
 // Под приветствием: магазин и служба поддержки
 const helloButtons = (C, L) => ({ inline_keyboard: [...(shopButton(C, L) || { inline_keyboard: [] }).inline_keyboard,
   [{ text: L.supportBtn, callback_data: 's' }]] });
-// Любое сообщение бота покупателю о заказе: ответ покупателя должен уйти менеджеру, а не в поддержку
+// Любое сообщение бота покупателю о брони: ответ покупателя должен уйти менеджеру, а не в поддержку
 const touchOrder = (C, userId) => run(C, 'UPDATE users SET last_activity = ?, support_until = 0 WHERE id = ?', C.now, userId);
 const userLabel = (u) => (u.username ? `@${u.username}` : `${u.name || 'Без имени'} (без ника)`);
 
@@ -415,7 +419,7 @@ async function getMeta(C, k) {
 const setMeta = (C, k, v) => run(C, 'INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', k, String(v));
 
 /* ── Отправка в группу с очередью ──────────────────────────────────────── */
-// kind: 'relay' (сообщение покупателя, ref = «user_id:user_msg»), 'card' (карточка заказа, ref = «order_id:card_msg|topic_msg»),
+// kind: 'relay' (сообщение покупателя, ref = «user_id:user_msg»), 'card' (карточка брони, ref = «order_id:card_msg|topic_msg»),
 // 'support' (в ветку поддержки, ref = «chat_id:user_id:user_msg»),
 // 'plain' (без продолжения). Если в группе уже есть очередь — встаём в её конец, чтобы не перепутать порядок.
 async function groupSend(C, chatId, method, payload, kind = 'plain', ref = '') {
@@ -575,7 +579,7 @@ async function askDistrict(C, user) {
   if (r.ok) await track(C, user.id, r.result.message_id);
 }
 
-// Куда переслать сообщение покупателя. Ответ на сообщение из группы — в ту же группу. Есть открытый заказ — в группу
+// Куда переслать сообщение покупателя. Ответ на сообщение из группы — в ту же группу. Есть открытая бронь — в группу
 // его района (даже если в магазине потом выбрали другой район: цены по районам разные, покупатель может просто
 // посмотреть). Иначе — в группу района, выбранного в магазине.
 async function chatGroup(C, user, m) {
@@ -647,8 +651,8 @@ async function ensureTopic(C, user, group) {
     return saved.thread_id;
   }
   await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML', text: await userCard(C, user) });
-  // Тема появляется по «🙋 Беру» или с первым сообщением покупателя. Его открытые заказы — карточкой в тему (и заметка,
-  // если бот уже написал покупателю), а у карточки в «Заказах» появляется кнопка «💬 Открыть чат».
+  // Тема появляется по «🙋 Беру» или с первым сообщением покупателя. Его открытые брони — карточкой в тему (и заметка,
+  // если бот уже написал покупателю), а у карточки в «Бронях» появляется кнопка «💬 Открыть чат».
   const open = await all(C, `SELECT * FROM orders WHERE user_id = ? AND district = ? AND status IN ('new', 'taken') ORDER BY id`, user.id, group.district);
   for (const o of open) {
     await cardToTopic(C, o, group, user, thread);
@@ -658,7 +662,7 @@ async function ensureTopic(C, user, group) {
   return thread;
 }
 
-// Карточка заказа в тему покупателя (ссылка на неё запоминается в orders.topic_msg)
+// Карточка брони в тему покупателя (ссылка на неё запоминается в orders.topic_msg)
 function cardToTopic(C, order, group, user, thread) {
   return groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML',
     text: orderCard(C, order, user), reply_markup: orderButtons(order, group, null) }, 'card', `${order.id}:topic_msg`);
@@ -670,7 +674,7 @@ async function userCard(C, user) {
   return [
     `👤 <b>${esc(user.name || 'Без имени')}</b> · ${nick}`,
     `<a href="tg://user?id=${user.id}">ID ${user.id}</a> · язык: ${esc(user.lang || '—')} · с ${dateTime(C, user.first_seen || C.now).slice(0, 10)}`,
-    `Выданных заказов: ${s.n}${s.last ? ` · последний ${dateTime(C, s.last).slice(0, 10)}` : ''}`,
+    `Выданных броней: ${s.n}${s.last ? ` · последняя ${dateTime(C, s.last).slice(0, 10)}` : ''}`,
     '',
     'Пишите сюда — покупатель получит сообщение от бота, вашего имени он не увидит.',
     'Сообщение, которое начинается с «!», покупателю не уходит — это заметка для своих.',
@@ -698,7 +702,7 @@ async function forgetTopic(C, userId, district, thread) {
   ]);
 }
 
-// Название темы — по последнему заказу покупателя. Заодно проверяем, жива ли тема (её могли удалить в группе):
+// Название темы — по последней брони покупателя. Заодно проверяем, жива ли тема (её могли удалить в группе):
 // возвращает номер темы или null — тогда ссылку «💬 Открыть чат» не показываем.
 async function renameTopic(C, user, group) {
   const t = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, group.district);
@@ -761,7 +765,7 @@ async function onGroup(C, m) {
   }
   await track(C, user.id, r.result.message_id, m.chat.id, m.message_id);
   await touchOrder(C, user.id);
-  // первый ответ менеджера закрепляет за ним новые заказы покупателя (бот тогда покупателю сам не пишет)
+  // первый ответ менеджера закрепляет за ним новые брони покупателя (бот тогда покупателю сам не пишет)
   const fresh = await all(C, `SELECT * FROM orders WHERE user_id = ? AND district = ? AND status = 'new' ORDER BY id`, user.id, group.district);
   for (const o of fresh) {
     if (await setStatus(C, o, 'taken', staffName(m), group, user) && !o.topic_msg) await cardToTopic(C, o, group, user, thread);
@@ -811,8 +815,8 @@ async function bindGroup(C, m, args) {
   const mine = await groupByChat(C, m.chat.id);
   let ordersThread = old && old.chat_id === m.chat.id ? old.orders_thread : null;
   if (!ordersThread) {
-    const t = await tg(C, 'createForumTopic', { chat_id: m.chat.id, name: '📋 Заказы', icon_color: 0xFFD67E });
-    if (!t.ok) return reply(C, m, `⚠️ Не получилось создать тему «Заказы»: ${esc(t.description)}`);
+    const t = await tg(C, 'createForumTopic', { chat_id: m.chat.id, name: ORDERS_TOPIC, icon_color: 0xFFD67E });
+    if (!t.ok) return reply(C, m, `⚠️ Не получилось создать тему «Брони»: ${esc(t.description)}`);
     ordersThread = t.result.message_thread_id;
     const h = await tg(C, 'sendMessage', { chat_id: m.chat.id, message_thread_id: ordersThread, parse_mode: 'HTML', text: helpText(C) });
     if (h.ok) {
@@ -836,7 +840,7 @@ async function bindGroup(C, m, args) {
   if (old && old.chat_id !== m.chat.id) await run(C, 'DELETE FROM topics WHERE district = ?', district); // новая группа — темы заведутся заново
   if (!bcastThread) await makeBcastTopic(C, m.chat.id);
   if (!supportThread) await makeSupportTopic(C, m.chat.id);
-  return reply(C, m, `✅ Группа подключена к району <b>${esc(district)}</b>. Заказы — в теме «📋 Заказы», каждый покупатель — отдельной темой, `
+  return reply(C, m, `✅ Группа подключена к району <b>${esc(district)}</b>. Брони — в теме «${ORDERS_TOPIC}», каждый покупатель — отдельной темой, `
     + `сообщение всем, кто пользуется ботом, — в ветке «${BCAST_TOPIC}», обращения в поддержку — в ветке «${SUPPORT_TOPIC}».`);
 }
 
@@ -844,14 +848,15 @@ function helpText(C) {
   return [
     '📋 <b>Как здесь работать</b>',
     '',
-    '• Новые заказы приходят сюда карточками — только сюда, тема с покупателем ещё не создаётся. «🙋 Беру» — заказ ваш: появляется тема-чат с покупателем и карточкой заказа (кнопка «💬 Открыть чат»), второй менеджер увидит, что заказ занят. После этого появляются «✅ Выдан» (заказ закрыт и идёт в статистику вкусов) и «❌ Отмена».',
-    `• После «🙋 Беру» бот сам пишет покупателю, что заказ взят, предупреждает, что оплата только наличными, и спрашивает, во сколько он заберёт заказ.${C.cfg.answerMin ? ` Не ответил за ${dur(C.cfg.answerMin)} — бот напомнит ему (там же кнопка «Отменить заказ») и сообщит сюда.` : ''}`,
-    '• Каждый покупатель — отдельная тема. Она появляется по «🙋 Беру» (если тема с прошлых заказов есть — заказ придёт в неё) или когда покупатель сам напишет. Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет за вами новые заказы покупателя (тогда бот покупателю сам не пишет).',
+    '• Новые брони приходят сюда карточками — только сюда, тема с покупателем ещё не создаётся. «🙋 Беру» — бронь ваша: появляется тема-чат с покупателем и карточкой брони (кнопка «💬 Открыть чат»), второй менеджер увидит, что бронь занята. После этого появляются «✅ Выдан» (товар отдан, бронь закрыта и идёт в статистику вкусов) и «❌ Отмена».',
+    `• После «🙋 Беру» бот сам пишет покупателю, что бронь взята, предупреждает, что оплата при встрече и только наличными, просит взять документ и спрашивает, во сколько он заберёт товар.${C.cfg.answerMin ? ` Не ответил за ${dur(C.cfg.answerMin)} — бот напомнит ему (там же кнопка «Отменить бронь») и сообщит сюда.` : ''}`,
+    '• Куда подойти, покупателю пишете вы. <b>При встрече проверьте документ: продаём только с 18 лет.</b> Бронь — не покупка: человек смотрит товар и может отказаться, тогда «❌ Отмена».',
+    '• Каждый покупатель — отдельная тема. Она появляется по «🙋 Беру» (если тема с прошлых броней есть — бронь придёт в неё) или когда покупатель сам напишет. Пишите в неё — покупатель получит сообщение от бота, вашего имени он не увидит. Первый ответ сам закрепляет за вами новые брони покупателя (тогда бот покупателю сам не пишет).',
     '• Сообщение, которое начинается с «!», покупателю не уходит — заметка для своих.',
-    '• «✅ Выдан» сразу удаляет всю переписку у покупателя (даже если у него есть ещё заказ в работе), кроме /start и приветствия бота. Пока заказ в работе — переписка остаётся.',
-    '• «❌ Отмена» тоже удаляет переписку, а потом бот пишет покупателю, что заказ отменён. Нажали по ошибке — «↩️ Вернуть в работу».',
-    `• Без заказа переписка у покупателя удаляется через ${C.cfg.cleanH} ч после последнего сообщения. Здесь история остаётся.`,
-    `• Если заказ ${C.cfg.remindMin} минут никто не взял — бот напомнит.`,
+    '• «✅ Выдан» сразу удаляет всю переписку у покупателя (даже если у него есть ещё бронь в работе), кроме /start и приветствия бота. Пока бронь в работе — переписка остаётся.',
+    '• «❌ Отмена» тоже удаляет переписку, а потом бот пишет покупателю, что бронь отменена. Нажали по ошибке — «↩️ Вернуть в работу».',
+    `• Без брони переписка у покупателя удаляется через ${C.cfg.cleanH} ч после последнего сообщения. Здесь история остаётся.`,
+    `• Если бронь ${C.cfg.remindMin} минут никто не взял — бот напомнит.`,
     `• «${BCAST_TOPIC}» — что администратор напишет в эту ветку, бот отправит всем, кто пользуется ботом (покупателям всех районов). Начинается с «!» — не отправляется. Отправили по ошибке — «🗑 Удалить у всех» под отчётом.`,
     `• «${SUPPORT_TOPIC}» — обращения покупателей в поддержку («Написать в поддержку» в магазине, «🆘 Служба поддержки» в боте). Ответить — свайп влево по сообщению покупателя. Туда же бот пишет, если кого-то не пустило в магазин, с кнопкой «✅ Пустить» (нажимает владелец).`,
     '',
@@ -861,14 +866,15 @@ function helpText(C) {
   ].join('\n');
 }
 
-// Поменялся текст памятки — обновляем закреплённое сообщение в «Заказах» всех групп (раз, по расписанию)
+// Поменялся текст памятки — обновляем закреплённое сообщение и название ветки «📋 Брони» во всех группах (раз, по расписанию)
 async function refreshHelp(C) {
   const text = helpText(C);
   const hash = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(text)))).slice(0, 16);
   if (await getMeta(C, 'help_hash') === hash) return;
   for (const g of await all(C, 'SELECT * FROM groups')) {
+    await tg(C, 'editForumTopic', { chat_id: g.chat_id, message_thread_id: g.orders_thread, name: ORDERS_TOPIC }, 0);
     // Номер памятки бот запоминает при подключении группы. В группах, подключённых раньше, памятка —
-    // первое сообщение после создания темы «Заказы» (getChat закреплённые в темах не показывает).
+    // первое сообщение после создания темы «Брони» (getChat закреплённые в темах не показывает).
     let id = Number(await getMeta(C, `help:${g.chat_id}`)) || g.orders_thread + 1;
     const r = await tg(C, 'editMessageText', { chat_id: g.chat_id, message_id: id, parse_mode: 'HTML', text });
     if (!r.ok && !/not modified/i.test(r.description || '')) {
@@ -892,7 +898,7 @@ async function banFromTopic(C, m, group, ban) {
   await run(C, 'UPDATE users SET banned = ? WHERE id = ?', ban ? 1 : 0, topic.user_id);
   const user = await getUser(C, topic.user_id);
   await renameTopic(C, user, group);
-  return reply(C, m, ban ? '⛔ Покупатель заблокирован: его сообщения и заказы больше не принимаются.' : '✅ Покупатель разблокирован.');
+  return reply(C, m, ban ? '⛔ Покупатель заблокирован: его сообщения и брони больше не принимаются.' : '✅ Покупатель разблокирован.');
 }
 
 /* ── Кнопки ── */
@@ -908,37 +914,37 @@ async function onCallback(C, q) {
   if (!mo) return answer();
   const order = await one(C, 'SELECT * FROM orders WHERE id = ?', Number(mo[1]));
   const group = order && await getGroup(C, order.district);
-  if (!order || !group || group.chat_id !== q.message.chat.id) return answer('Заказ не найден');
+  if (!order || !group || group.chat_id !== q.message.chat.id) return answer('Бронь не найдена');
   if (!(await isStaff(C, q.message.chat.id, q))) return answer('Только администраторы группы');
   const act = mo[2];
   const was = order.status;
-  // «✅ Выдан» и «❌ Отмена» — только у взятого заказа: сначала «🙋 Беру»
+  // «✅ Выдан» и «❌ Отмена» — только у взятой брони: сначала «🙋 Беру»
   const from = { take: ['new'], done: ['taken'], cancel: ['taken'], reopen: ['done', 'cancelled'] }[act];
   const next = { take: 'taken', done: 'done', cancel: 'cancelled', reopen: 'taken' }[act];
-  // «Беру» и «Вернуть в работу» записывают заказ на нажавшего, «Выдан» и «Отмена» оставляют того, кто брал
+  // «Беру» и «Вернуть в работу» записывают бронь на нажавшего, «Выдан» и «Отмена» оставляют того, кто брал
   const staff = next === 'taken' || !order.staff ? staffName(q) : order.staff;
   const res = from.includes(was) && await setStatus(C, order, next, staff, group);
   if (!res) { // из этого статуса так нельзя — или другой менеджер нажал раньше
     const now = (await one(C, 'SELECT status, staff FROM orders WHERE id = ?', order.id)) || order;
-    return answer(now.status === 'new' ? 'Сначала нажмите «🙋 Беру»' : `Заказ уже ${STATUS[now.status].label}${now.staff ? ` (${now.staff})` : ''}`);
+    return answer(now.status === 'new' ? 'Сначала нажмите «🙋 Беру»' : `Уже изменили: ${STATUS[now.status].label}${now.staff ? ` (${now.staff})` : ''}`);
   }
   const told = (sent) => (sent.id ? 'Бот сообщил покупателю' : sent.why === 'blocked' ? '⚠️ Покупатель заблокировал бота' : 'Покупателю не сообщили');
-  if (act === 'done') return answer('✅ Выдан. Переписка у покупателя удалена');
+  if (act === 'done') return answer('✅ Товар выдан. Переписка у покупателя удалена');
   if (act === 'cancel') { // переписку у покупателя setStatus уже удалил — теперь сообщаем об отмене
     const sent = await notifyBuyer(C, order, group, 'cancelled');
-    return answer(`❌ Отменён. Переписка у покупателя удалена. ${told(sent)}`);
+    return answer(`❌ Отменена. Переписка у покупателя удалена. ${told(sent)}`);
   }
-  // «🙋 Беру» и «↩️ Вернуть в работу»: тема-чат с покупателем и карточкой заказа, в «Заказах» — кнопка «💬 Открыть чат»
+  // «🙋 Беру» и «↩️ Вернуть в работу»: тема-чат с покупателем и карточкой брони, в «Бронях» — кнопка «💬 Открыть чат»
   const chat = await openChat(C, order, group);
   if (act === 'take') {
-    return answer(`🙋 Заказ ваш. ${chat ? 'Чат — кнопка «💬 Открыть чат».' : '⚠️ Тему-чат создать не удалось.'} ${TAKE_NOTE[await askBuyer(C, order, group)]}`);
+    return answer(`🙋 Бронь ваша. ${chat ? 'Чат — кнопка «💬 Открыть чат».' : '⚠️ Тему-чат создать не удалось.'} ${TAKE_NOTE[await askBuyer(C, order, group)]}`);
   }
   // Возврат отменённого покупатель узнаёт от бота. Возврат выданного — нет: у него переписка уже удалена.
-  if (was === 'done') return answer('↩️ Снова в работе, заказ ваш');
-  return answer(`↩️ Снова в работе, заказ ваш. ${told(await notifyBuyer(C, order, group, 'reopened'))}`);
+  if (was === 'done') return answer('↩️ Снова в работе, бронь ваша');
+  return answer(`↩️ Снова в работе, бронь ваша. ${told(await notifyBuyer(C, order, group, 'reopened'))}`);
 }
 
-// Кнопки в чате покупателя: выбор района и «❌ Отменить заказ» в напоминании
+// Кнопки в чате покупателя: выбор района и «❌ Отменить бронь» в напоминании
 async function onBuyerButton(C, q, answer) {
   const data = q.data || '';
   const user = await getUser(C, q.from.id);
@@ -972,7 +978,7 @@ async function onBuyerButton(C, q, answer) {
   const order = await one(C, 'SELECT * FROM orders WHERE id = ? AND user_id = ?', Number(mx[1]), user.id);
   const group = order && await getGroup(C, order.district);
   const res = group && ['new', 'taken'].includes(order.status) && await setStatus(C, order, 'cancelled', 'покупатель', group, user);
-  if (!res) { // заказ уже выдан или отменён — кнопка больше не нужна
+  if (!res) { // товар уже выдан или бронь отменена — кнопка больше не нужна
     await tg(C, 'editMessageReplyMarkup', msg);
     return answer(L.closed);
   }
@@ -982,14 +988,14 @@ async function onBuyerButton(C, q, answer) {
   await touch(C, user.id);
   await groupSend(C, group.chat_id, 'sendMessage', {
     chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
-    text: `❌ Покупатель сам отменил заказ <b>№${orderNo(order.id)}</b> — кнопкой в напоминании.`,
+    text: `❌ Покупатель сам отменил бронь <b>№${orderNo(order.id)}</b> — кнопкой в напоминании.`,
     reply_parameters: order.card_msg ? { message_id: order.card_msg, allow_sending_without_reply: true } : undefined,
   });
 }
 
-// Статус меняется, только если заказ всё ещё в том статусе, в каком его прочитали: если двое нажали одновременно,
+// Статус меняется, только если бронь всё ещё в том статусе, в каком её прочитали: если двое нажали одновременно,
 // сработает одно нажатие. Возвращает null, если кто-то успел раньше, иначе { wiped } — удалена ли переписка у покупателя:
-// «✅ Выдан» и «❌ Отмена» удаляют её всю, даже если у покупателя есть ещё открытый заказ (в группе история остаётся).
+// «✅ Выдан» и «❌ Отмена» удаляют её всю, даже если у покупателя есть ещё открытая бронь (в группе история остаётся).
 async function setStatus(C, order, status, staff, group, user) {
   const r = await run(C, 'UPDATE orders SET status = ?, staff = ?, updated_at = ? WHERE id = ? AND status = ?',
     status, staff, C.now, order.id, order.status);
@@ -1011,14 +1017,14 @@ async function setStatus(C, order, status, staff, group, user) {
   return { wiped: true };
 }
 
-// «🙋 Беру»: бот сам пишет покупателю, что заказ взят, предупреждает, что оплата только наличными, и спрашивает,
-// во сколько он заберёт заказ — чтобы не тянуть переписку. В теме покупателя остаётся заметка «🤖 Бот написал покупателю…».
-// Если менеджер сначала ответил сам (первый ответ тоже берёт заказ), бот ничего не пишет.
-const ASK_NOTE = '🤖 Бот написал покупателю, что заказ взят в работу, предупредил, что оплата только наличными, и спросил, во сколько он заберёт заказ.';
+// «🙋 Беру»: бот сам пишет покупателю, что бронь взята, предупреждает, что оплата при встрече и только наличными, просит
+// взять документ и спрашивает, во сколько он заберёт товар — чтобы не тянуть переписку. В теме покупателя остаётся заметка «🤖 Бот написал покупателю…».
+// Если менеджер сначала ответил сам (первый ответ тоже берёт бронь), бот ничего не пишет.
+const ASK_NOTE = '🤖 Бот написал покупателю, что бронь взята в работу, предупредил, что оплата при встрече и только наличными, попросил взять документ и спросил, во сколько он заберёт товар.\n\nНапишите ему, куда подойти. При встрече проверьте документ: продаём только с 18 лет.';
 
 // Что видит менеджер после «🙋 Беру»
 const TAKE_NOTE = {
-  asked: 'Бот предупредил покупателя, что оплата только наличными, и спросил, во сколько он заберёт',
+  asked: 'Бот предупредил покупателя про наличные и документ и спросил, во сколько он заберёт',
   banned: 'Покупатель заблокирован — бот ему не пишет',
   blocked: '⚠️ Покупатель заблокировал бота — сообщение не доставлено',
   failed: '⚠️ Сообщение покупателю не доставлено',
@@ -1037,15 +1043,15 @@ async function askBuyer(C, order, group) {
   return 'asked';
 }
 
-// «🙋 Беру» и «↩️ Вернуть в работу»: тема-чат с покупателем создаётся сразу (если её ещё нет) — в ней карточка заказа,
-// а в «Заказах» у карточки кнопка «💬 Открыть чат». Тема с прошлых заказов получает карточку этого заказа.
+// «🙋 Беру» и «↩️ Вернуть в работу»: тема-чат с покупателем создаётся сразу (если её ещё нет) — в ней карточка брони,
+// а в «Бронях» у карточки кнопка «💬 Открыть чат». Тема с прошлых броней получает карточку этой брони.
 // Возвращает номер темы или null.
 async function openChat(C, order, group) {
   const user = await getUser(C, order.user_id);
   if (!user) return null;
   try {
     const had = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, group.district);
-    const thread = await ensureTopic(C, user, group); // новая тема сама получает карточки открытых заказов
+    const thread = await ensureTopic(C, user, group); // новая тема сама получает карточки открытых броней
     if (had && !order.topic_msg) await cardToTopic(C, order, group, user, thread);
     return thread;
   } catch (e) { console.log(String(e)); return null; }
@@ -1072,7 +1078,7 @@ async function tellBuyer(C, user, payload, groupChat) {
   return { id: r.result.message_id };
 }
 
-/* ── Заказы из магазина ── */
+/* ── Брони из магазина ── */
 function cleanOrder(C, o) {
   if (!o || typeof o !== 'object') return null;
   const district = districtOf(C, o.district);
@@ -1095,7 +1101,7 @@ function orderCard(C, order, user) {
   const state = order.status === 'new' ? `${st.icon} ${st.label}`
     : `${st.icon} ${st.label}${order.staff ? ` · ${esc(order.staff)}` : ''} · ${hhmm(C, order.updated_at || C.now)}`;
   return [
-    `${st.icon} <b>Заказ №${orderNo(order.id)}</b> · ${hhmm(C, order.created_at)}`,
+    `${st.icon} <b>Бронь №${orderNo(order.id)}</b> · ${hhmm(C, order.created_at)}`,
     `👤 ${user.username ? `@${esc(user.username)} · ` : ''}${esc(user.name || 'Без имени')}`,
     `📍 ${esc(order.district)}`,
     '',
@@ -1113,7 +1119,7 @@ function topicLink(group, thread) {
   return `https://t.me/c/${id}/${thread}`;
 }
 
-// «✅ Выдан» и «❌ Отмена» — только у взятого заказа: у нового одна кнопка «🙋 Беру»
+// «✅ Выдан» и «❌ Отмена» — только у взятой брони: у новой одна кнопка «🙋 Беру»
 function orderButtons(order, group, thread) {
   const b = (t, a) => ({ text: t, callback_data: `o:${order.id}:${a}` });
   const row = order.status === 'new' ? [b('🙋 Беру', 'take')]
@@ -1144,12 +1150,12 @@ async function apiOrder(C, body) {
 
   const ins = await one(C, `INSERT INTO orders (user_id, district, items, total, saved, comment, status, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?) RETURNING *`, user.id, o.district, JSON.stringify(o.items), o.total, o.saved, o.comment, C.now, C.now);
-  // Заказ приходит только карточкой в «📋 Заказы» с кнопкой «🙋 Беру». Тему покупателя он не трогает
+  // Бронь приходит только карточкой в «📋 Брони» с кнопкой «🙋 Беру». Тему покупателя она не трогает
   // (не создаёт, не переименовывает, карточку туда не кладёт) — всё это делает «🙋 Беру».
   const sent = await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
     text: orderCard(C, ins, user), reply_markup: orderButtons(ins, group, null) }, 'card', `${ins.id}:card_msg`);
-  if (!sent.ok) { // группа недоступна — заказ не сохраняем, магазин отправит его старым способом
-    console.log(`заказ не доставлен в группу: ${sent.description}`);
+  if (!sent.ok) { // группа недоступна — бронь не сохраняем, магазин отправит её старым способом
+    console.log(`бронь не доставлена в группу: ${sent.description}`);
     await run(C, 'DELETE FROM orders WHERE id = ?', ins.id);
     return { ok: false, error: 'group' };
   }
@@ -1268,12 +1274,12 @@ async function sendStats(C, m, group, args) {
     return h < 1 ? 'меньше часа назад' : h < 48 ? `${Math.round(h)} ч назад` : `${Math.round(h / 24)} дн назад`;
   };
   const lines = [
-    `📊 <b>Вкусы · ${esc(title)}</b> (только выданные заказы)`,
-    `7 дней: ${q(tot.n7)} заказов · ${money(q(tot.s7))}`,
-    `30 дней: ${q(tot.n30)} заказов · ${money(q(tot.s30))}`,
+    `📊 <b>Вкусы · ${esc(title)}</b> (только выданные брони)`,
+    `7 дней: броней ${q(tot.n7)} · ${money(q(tot.s7))}`,
+    `30 дней: броней ${q(tot.n30)} · ${money(q(tot.s30))}`,
     '',
   ];
-  if (!rows.length) lines.push('Пока нет выданных заказов.');
+  if (!rows.length) lines.push('Пока нет выданных броней.');
   rows.slice(0, 15).forEach((r, i) => {
     const every = q(r.n30) ? ` · раз в ${(30 / q(r.n30)).toFixed(1).replace('.', ',')} дн` : '';
     lines.push(`${i + 1}. ${esc(r.brand)} — ${esc(r.flavor)}: <b>${q(r.q30)}</b> шт за 30 дн (7 дн: ${q(r.q7)})${every} · ${ago(r.last)}`);
@@ -1282,7 +1288,7 @@ async function sendStats(C, m, group, args) {
   await reply(C, m, lines.join('\n'));
   if (!rows.length) return;
   const csv = toCsv([
-    ['Бренд', 'Вкус', 'Шт за 7 дней', 'Шт за 30 дней', 'Шт всего', 'Заказов за 30 дней', 'Покупка раз в N дней', 'Покупателей', 'Выручка, zł', 'Последняя продажа'],
+    ['Бренд', 'Вкус', 'Шт за 7 дней', 'Шт за 30 дней', 'Шт всего', 'Броней за 30 дней', 'Покупка раз в N дней', 'Покупателей', 'Выручка, zł', 'Последняя продажа'],
     ...rows.map((r) => [r.brand, r.flavor, q(r.q7), q(r.q30), q(r.qall), q(r.n30),
       q(r.n30) ? (30 / q(r.n30)).toFixed(1).replace('.', ',') : '', q(r.buyers), Math.round(q(r.revenue)), dateTime(C, r.last)]),
   ]);
@@ -1291,14 +1297,14 @@ async function sendStats(C, m, group, args) {
 }
 
 async function sendClients(C, m, group) {
-  // покупатели района: кто писал (есть тема) или заказывал (тема появляется, только когда покупатель напишет)
+  // покупатели района: кто писал (есть тема) или бронировал (тема появляется, только когда покупатель напишет)
   const rows = await all(C, `SELECT u.*, COUNT(o.id) AS orders, SUM(o.total) AS spent, MAX(o.updated_at) AS last_order
     FROM users u LEFT JOIN orders o ON o.user_id = u.id AND o.status = 'done' AND o.district = ?
     WHERE u.id IN (SELECT user_id FROM topics WHERE district = ? UNION SELECT user_id FROM orders WHERE district = ?)
     GROUP BY u.id ORDER BY last_order DESC, u.last_seen DESC`, group.district, group.district, group.district);
   if (!rows.length) return reply(C, m, 'Пока нет покупателей.');
   const csv = toCsv([
-    ['ID', 'Ник', 'Имя', 'Язык', 'Выданных заказов', 'Сумма, zł', 'Последний заказ', 'Первый вход', 'Последний вход', 'Статус'],
+    ['ID', 'Ник', 'Имя', 'Язык', 'Выданных броней', 'Сумма, zł', 'Последняя бронь', 'Первый вход', 'Последний вход', 'Статус'],
     ...rows.map((u) => [u.id, u.username ? `@${u.username}` : '', u.name, u.lang, u.orders, Math.round(u.spent || 0),
       u.last_order ? dateTime(C, u.last_order) : '', dateTime(C, u.first_seen), dateTime(C, u.last_seen),
       isBanned(u) ? 'заблокирован' : u.blocked ? 'заблокировал бота' : 'активен']),
@@ -1321,7 +1327,7 @@ const fileSafe = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').repla
 
 /* ── По расписанию (каждую минуту) ──────────────────────────────────────── */
 // Удаляем переписку у покупателей, которые молчат дольше CLEAN_HOURS
-// Пока у покупателя есть невыданный заказ, переписку по таймеру не трогаем — её удалит кнопка «✅ Выдан».
+// Пока у покупателя есть невыданная бронь, переписку по таймеру не трогаем — её удалит кнопка «✅ Выдан».
 // Сообщения старше 44 ч удаляются в любом случае: позже Telegram удалить их уже не даст.
 const OPEN_ORDERS = "SELECT user_id FROM orders WHERE status IN ('new', 'taken') AND user_id IS NOT NULL";
 
@@ -1336,7 +1342,7 @@ async function cleanChats(C) {
   const idle = C.now - C.cfg.cleanH * 3600e3;
   const hard = C.now - HARD_DELETE_H * 3600e3;
   const dead = C.now - DEAD_H * 3600e3;
-  // пора удалять: сообщению больше 44 ч, или покупатель молчит дольше CLEAN_HOURS и невыданных заказов у него нет
+  // пора удалять: сообщению больше 44 ч, или покупатель молчит дольше CLEAN_HOURS и невыданных броней у него нет
   const due = (m, u) => `(${m}.at < ? OR (${u}.last_activity < ? AND ${u}.id NOT IN (${OPEN_ORDERS})))`;
   const rows = await all(C, `SELECT m.user_id, m.user_msg FROM msgs m JOIN users u ON u.id = m.user_id
     WHERE m.at > ? AND ${due('m', 'u')}
@@ -1373,8 +1379,8 @@ async function wipeChat(C, userId) {
 
 const dur = (min) => (min % 60 ? `${min} мин` : `${min / 60} ч`);
 
-// Покупатель не ответил боту за ANSWER_REMIND_MIN минут — один раз спрашиваем, актуален ли заказ
-// (с кнопкой «❌ Отменить заказ»), и сообщаем менеджерам в «Заказы»
+// Покупатель не ответил боту за ANSWER_REMIND_MIN минут — один раз спрашиваем, актуальна ли бронь
+// (с кнопкой «❌ Отменить бронь»), и сообщаем менеджерам в «Брони»
 async function nudgeBuyers(C) {
   if (!C.cfg.answerMin) return;
   const rows = await all(C, `SELECT * FROM orders WHERE status = 'taken' AND asked_at IS NOT NULL AND asked_at < ?
@@ -1391,30 +1397,30 @@ async function nudgeBuyers(C) {
     if (!what) continue;
     await groupSend(C, group.chat_id, 'sendMessage', {
       chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
-      text: `⏰ Заказ <b>№${orderNo(o.id)}</b>: покупатель не ответил боту за ${dur(C.cfg.answerMin)} — ${what}.`,
+      text: `⏰ Бронь <b>№${orderNo(o.id)}</b>: покупатель не ответил боту за ${dur(C.cfg.answerMin)} — ${what}.`,
       reply_parameters: o.card_msg ? { message_id: o.card_msg, allow_sending_without_reply: true } : undefined,
     });
   }
 }
 
-// Напоминание: новый заказ никто не взял
+// Напоминание: новую бронь никто не взял
 async function remindOrders(C) {
   const rows = await all(C, `SELECT o.*, g.chat_id, g.orders_thread FROM orders o JOIN groups g ON g.district = o.district
     WHERE o.status = 'new' AND o.reminded = 0 AND o.created_at < ? LIMIT 10`, C.now - C.cfg.remindMin * 60e3);
   for (const o of rows) {
     await groupSend(C, o.chat_id, 'sendMessage', {
       chat_id: o.chat_id, message_thread_id: o.orders_thread, parse_mode: 'HTML',
-      text: `⏰ Заказ <b>№${orderNo(o.id)}</b> ждёт уже ${Math.round((C.now - o.created_at) / 60e3)} мин — никто не взял.`,
+      text: `⏰ Бронь <b>№${orderNo(o.id)}</b> ждёт уже ${Math.round((C.now - o.created_at) / 60e3)} мин — никто не взял.`,
       reply_parameters: o.card_msg ? { message_id: o.card_msg, allow_sending_without_reply: true } : undefined,
     });
     await run(C, 'UPDATE orders SET reminded = 1 WHERE id = ?', o.id);
   }
 }
 
-/* ── Удаление тестовых заказов (разово, по записи в базе) ──────────────── */
-// В meta записывают purge = {"upto": N}. Ближайший запуск по расписанию удаляет заказы с id ≤ N: из базы (а значит,
-// из /stats и /clients), их карточки — из «📋 Заказов», ветки их покупателей — из групп, переписку — у покупателей.
-// Покупателя, у которого есть заказ новее, не трогаем. Если удалено всё — нумерация снова начнётся с №1001.
+/* ── Удаление тестовых броней (разово, по записи в базе) ───────────────── */
+// В meta записывают purge = {"upto": N}. Ближайший запуск по расписанию удаляет брони с id ≤ N: из базы (а значит,
+// из /stats и /clients), их карточки — из «📋 Броней», ветки их покупателей — из групп, переписку — у покупателей.
+// Покупателя, у которого есть бронь новее, не трогаем. Если удалено всё — нумерация снова начнётся с №1001.
 // Отчёт остаётся в meta purge (поле done).
 async function purgeOrders(C) {
   const raw = await getMeta(C, 'purge');
@@ -1466,7 +1472,7 @@ async function purgeOrders(C) {
     C.db.prepare('DELETE FROM orders WHERE id <= ?').bind(job.upto),
     C.db.prepare("DELETE FROM outbox WHERE kind = 'card' AND CAST(ref AS INTEGER) <= ?").bind(job.upto),
   ]);
-  // заказов не осталось и в группах от них ничего нет — следующий заказ снова будет №1001
+  // броней не осталось и в группах от них ничего нет — следующая бронь снова будет №1001
   if (clean && !(await one(C, 'SELECT COUNT(*) AS n FROM orders')).n) {
     try { await run(C, "DELETE FROM sqlite_sequence WHERE name = 'orders'"); report.numbering = `с №${orderNo(1)}`; } catch (e) { report.numbering = String(e); }
   }
@@ -1672,7 +1678,7 @@ async function bcastCron(C) {
 // это ссылка ?start=support) —
 // его сообщения SUPPORT_MIN минут идут не менеджеру района, а в ветку поддержки группы его района. Перед ними бот ставит
 // карточку «кто пишет». Администратор отвечает свайпом по сообщению покупателя — ответ уходит покупателю от имени бота.
-// Ответ покупателя на сообщение поддержки всегда уходит в поддержку. Сообщение бота о заказе (или менеджера в теме
+// Ответ покупателя на сообщение поддержки всегда уходит в поддержку. Сообщение бота о брони (или менеджера в теме
 // покупателя) режим поддержки выключает — тогда покупатель отвечает менеджеру.
 // Сюда же бот пишет, если кого-то не пустило (закрытый язык Telegram или блокировка в таблице), с кнопкой «✅ Пустить».
 const SUPPORT_TOPIC = '🆘 СЛУЖБА ПОДДЕРЖКИ';
@@ -1683,7 +1689,7 @@ const DENY_NOTE_D = 7;        // «не пустило» про одного и 
 const SUPPORT_MEMO = [
   '🆘 <b>Служба поддержки</b>',
   '',
-  'Сюда приходят обращения покупателей: «Написать в поддержку» в магазине, кнопка «🆘 Служба поддержки» в боте или команда /support. Консультанту района (в тему покупателя) они не уходят. Перед сообщениями — карточка: кто пишет, район, заказы.',
+  'Сюда приходят обращения покупателей: «Написать в поддержку» в магазине, кнопка «🆘 Служба поддержки» в боте или команда /support. Консультанту района (в тему покупателя) они не уходят. Перед сообщениями — карточка: кто пишет, район, брони.',
   '',
   '• Ответить покупателю — свайп влево по его сообщению (или «Ответить») и напишите ответ. Покупатель получит его от бота, вашего имени не увидит. Доставлено — бот ставит 👌.',
   '• Сообщение не ответом и сообщение, которое начинается с «!», покупателю не уходят — это для своих.',
@@ -1775,8 +1781,8 @@ async function supportHead(C, user) {
   const nick = user.username ? `@${esc(user.username)}` : 'без ника';
   return [
     `🆘 <b>${esc(user.name || 'Без имени')}</b> · ${nick} · <a href="tg://user?id=${user.id}">ID ${user.id}</a>`,
-    `Язык: ${esc(user.lang || '—')} · район: ${esc(user.district || '—')} · выданных заказов: ${(s && s.done) || 0}`
-      + `${s && s.open ? ` · заказ в работе: №${orderNo(s.open)}` : ''}`,
+    `Язык: ${esc(user.lang || '—')} · район: ${esc(user.district || '—')} · выданных броней: ${(s && s.done) || 0}`
+      + `${s && s.open ? ` · бронь в работе: №${orderNo(s.open)}` : ''}`,
     '↩️ Ответить — свайп влево по его сообщению.',
   ].join('\n');
 }

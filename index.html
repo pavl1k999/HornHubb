@@ -15,7 +15,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Unbounded:wght@600;800&display=swap" rel="stylesheet">
   <!-- ?v= — версия файлов: меняйте её, когда меняете вместе index.html и js/css,
        иначе Telegram может взять старый файл из кэша -->
-  <link rel="stylesheet" href="css/style.css?v=2026-12-27-1">
+  <link rel="stylesheet" href="css/style.css?v=2026-12-28-1">
 </head>
 <body>
 
@@ -172,11 +172,12 @@
     <footer class="footer">
       <div class="footer-logo">HORN<span>HUB</span></div>
       <p data-i18n="ageNote"></p>
+      <p class="footer-book" data-i18n="bookNote"></p>
       <p class="footer-updated" id="catalogUpdated" hidden></p>
     </footer>
   </section>
 
-  <!-- ── Корзина ───────────────────────────────────── -->
+  <!-- ── Бронь (собранные товары) ───────────────────────────────────── -->
   <section id="cartView" class="view" hidden>
     <div class="view-head">
       <button class="icon-btn" data-action="back" data-i18n-aria="back">
@@ -213,6 +214,7 @@
         <div class="sum-row"><span id="sumCountLabel"></span><span id="sumFull"></span></div>
         <div class="sum-row sum-save" id="sumSaveRow"><span data-i18n="discount"></span><span id="sumSaved"></span></div>
         <div class="sum-row sum-total"><span data-i18n="total"></span><span id="sumTotal"></span></div>
+        <p class="book-note" data-i18n="bookNote"></p>
         <button class="btn btn-primary btn-lg" id="checkoutBtn" data-action="checkout">
           <span data-i18n="checkout"></span>
           <svg class="ic"><use href="#i-arrow"/></svg>
@@ -230,7 +232,7 @@
   </section>
 </main>
 
-<!-- Плашка корзины внизу -->
+<!-- Плашка брони внизу -->
 <button class="cart-bar" id="cartBar" data-action="cart" tabindex="-1" aria-hidden="true">
   <span class="cart-bar-icon">
     <svg class="ic"><use href="#i-bag"/></svg>
@@ -349,7 +351,7 @@
   </div>
 </div>
 
-<!-- При входе: «Что нового» (кто уже заходил в магазин) или «Как оформить заказ» (новый покупатель) -->
+<!-- При входе: «Что нового» (кто уже заходил в магазин) или «Как забронировать» (новый покупатель) -->
 <div class="modal" id="introModal" role="dialog" aria-modal="true" aria-labelledby="introTitle" inert aria-hidden="true">
   <div class="modal-card">
     <div class="modal-head">
@@ -367,7 +369,7 @@
   </div>
 </div>
 
-<!-- Оформление заказа -->
+<!-- Отправка брони -->
 <div class="modal" id="orderModal" role="dialog" aria-modal="true" inert aria-hidden="true">
   <div class="modal-card">
     <div class="modal-head">
@@ -382,6 +384,7 @@
     <ol class="order-steps">
       <li data-i18n="step1"></li>
       <li data-i18n="step2"></li>
+      <li data-i18n="step3"></li>
     </ol>
     <textarea id="orderText" readonly rows="8"></textarea>
     <div class="modal-actions">
@@ -420,6 +423,6 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="js/app.js?v=2026-12-27-1"></script>
+<script src="js/app.js?v=2026-12-28-1"></script>
 </body>
 </html>
