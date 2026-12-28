@@ -202,6 +202,7 @@ export default {
     await safe(() => remindOrders(C));
     await safe(() => nudgeBuyers(C));
     await safe(() => refreshHelp(C));
+    await safe(() => repairCards(C));
     await safe(() => bcastCron(C));
     await safe(() => supportCron(C));
     await safe(() => syncCommands(C));
@@ -472,6 +473,7 @@ async function flushOutbox(C) {
   const done = [];
   for (const o of rows) {
     if (paused.has(o.chat_id)) continue;
+    if (C.calls > CALLS_LIMIT - 8) break; // лимит запросов за запуск — остальное через минуту
     let payload = JSON.parse(o.payload || '{}');
     if (o.kind === 'card') {
       const [orderId, field] = o.ref.split(':');
@@ -662,6 +664,20 @@ async function ensureTopic(C, user, group) {
   return thread;
 }
 
+// Карточка брони в ветку «📋 Брони» (номер сообщения запоминается в orders.card_msg). Ветку удалили — создаём её заново,
+// а карточки остальных броней вернёт repairCards
+async function cardToOrders(C, order, group, user, thread) {
+  const send = () => groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
+    text: orderCard(C, order, user), reply_markup: orderButtons(order, group, thread) }, 'card', `${order.id}:card_msg`);
+  const sent = await send();
+  if (sent.ok || !TOPIC_GONE.test(sent.description || '')) return sent;
+  const t = await makeWorkTopic(C, group.chat_id, 'orders');
+  if (!t.thread) return sent;
+  group.orders_thread = t.thread;
+  await queueRepair(C, group.district);
+  return send();
+}
+
 // Карточка брони в тему покупателя (ссылка на неё запоминается в orders.topic_msg)
 function cardToTopic(C, order, group, user, thread) {
   return groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML',
@@ -693,6 +709,8 @@ const lastOrder = (C, userId, district) =>
 
 // Telegram так отвечает про тему, которую удалили в группе
 const TOPIC_GONE = /thread not found|TOPIC_DELETED|TOPIC_ID_INVALID/i;
+// …а так — про сообщение, которое удалили или которое не его
+const MSG_GONE = /message to edit not found|MESSAGE_ID_INVALID|can't be edited/i;
 
 // Тему покупателя удалили руками: забываем её и карточки в ней. Новая появится, когда покупатель напишет.
 async function forgetTopic(C, userId, district, thread) {
@@ -813,35 +831,30 @@ async function bindGroup(C, m, args) {
   if (missing.length) return reply(C, m, `⚠️ Боту нужно: ${missing.join(', ')}. Потом снова отправьте команду.`);
   const old = await getGroup(C, district);
   const mine = await groupByChat(C, m.chat.id);
-  let ordersThread = old && old.chat_id === m.chat.id ? old.orders_thread : null;
-  if (!ordersThread) {
-    const t = await tg(C, 'createForumTopic', { chat_id: m.chat.id, name: ORDERS_TOPIC, icon_color: 0xFFD67E });
-    if (!t.ok) return reply(C, m, `⚠️ Не получилось создать тему «Брони»: ${esc(t.description)}`);
-    ordersThread = t.result.message_thread_id;
-    const h = await tg(C, 'sendMessage', { chat_id: m.chat.id, message_thread_id: ordersThread, parse_mode: 'HTML', text: helpText(C) });
-    if (h.ok) {
-      await tg(C, 'pinChatMessage', { chat_id: m.chat.id, message_id: h.result.message_id, disable_notification: true });
-      await setMeta(C, `help:${m.chat.id}`, h.result.message_id);
-    }
-  }
-  let bcastThread = mine ? mine.bcast_thread : null;
-  if (bcastThread) { // ветку рассылки могли удалить руками — тогда создаём заново
-    const e = await tg(C, 'editForumTopic', { chat_id: m.chat.id, message_thread_id: bcastThread, name: BCAST_TOPIC }, 0);
-    if (!e.ok && TOPIC_GONE.test(e.description || '')) bcastThread = null;
-  }
-  let supportThread = mine ? mine.support_thread : null;
-  if (supportThread) {
-    const e = await tg(C, 'editForumTopic', { chat_id: m.chat.id, message_thread_id: supportThread, name: SUPPORT_TOPIC }, 0);
-    if (!e.ok && TOPIC_GONE.test(e.description || '')) supportThread = null;
+  const again = Boolean(old && old.chat_id === m.chat.id); // повторная команда — проверяем, что всё на месте
+  const work = {
+    orders: await workTopic(C, m.chat.id, 'orders', again ? old.orders_thread : null),
+    bcast: await workTopic(C, m.chat.id, 'bcast', mine && mine.bcast_thread),
+    support: await workTopic(C, m.chat.id, 'support', mine && mine.support_thread),
+  };
+  const alive = Object.keys(work).filter((kind) => work[kind]);
+  if (!work.orders) {
+    const t = await makeWorkTopic(C, m.chat.id, 'orders');
+    if (!t.thread) return reply(C, m, `⚠️ Не получилось создать тему «Брони»: ${esc(t.why)}`);
+    work.orders = t.thread;
   }
   await run(C, 'DELETE FROM groups WHERE chat_id = ? AND district != ?', m.chat.id, district);
   await run(C, 'INSERT OR REPLACE INTO groups (district, chat_id, orders_thread, bcast_thread, support_thread) VALUES (?, ?, ?, ?, ?)',
-    district, m.chat.id, ordersThread, bcastThread, supportThread);
+    district, m.chat.id, work.orders, work.bcast, work.support);
   if (old && old.chat_id !== m.chat.id) await run(C, 'DELETE FROM topics WHERE district = ?', district); // новая группа — темы заведутся заново
-  if (!bcastThread) await makeBcastTopic(C, m.chat.id);
-  if (!supportThread) await makeSupportTopic(C, m.chat.id);
+  for (const kind of ['bcast', 'support']) if (!work[kind]) await makeWorkTopic(C, m.chat.id, kind);
+  if (again) { // из группы могли удалить сообщения бота: памятки возвращаем сразу, карточки — по расписанию
+    for (const kind of alive) await syncMemo(C, m.chat.id, kind, work[kind]);
+    await queueRepair(C, district);
+  }
   return reply(C, m, `✅ Группа подключена к району <b>${esc(district)}</b>. Брони — в теме «${ORDERS_TOPIC}», каждый покупатель — отдельной темой, `
-    + `сообщение всем, кто пользуется ботом, — в ветке «${BCAST_TOPIC}», обращения в поддержку — в ветке «${SUPPORT_TOPIC}».`);
+    + `сообщение всем, кто пользуется ботом, — в ветке «${BCAST_TOPIC}», обращения в поддержку — в ветке «${SUPPORT_TOPIC}».`
+    + `${again ? '\n\nВетки и памятки проверены: что удалили — вернулось. Удалённые карточки броней бот пришлёт в ближайшие минуты.' : ''}`);
 }
 
 function helpText(C) {
@@ -866,30 +879,124 @@ function helpText(C) {
   ].join('\n');
 }
 
-// Поменялся текст памятки — обновляем закреплённое сообщение и название ветки «📋 Брони» во всех группах (раз, по расписанию)
+// Рабочие ветки группы: в какой колонке groups номер, название, цвет, закреплённая памятка и где в meta её номер
+const workTopics = (C) => ({
+  orders: { col: 'orders_thread', name: ORDERS_TOPIC, color: 0xFFD67E, memo: helpText(C), key: 'help' },
+  bcast: { col: 'bcast_thread', name: BCAST_TOPIC, color: 0xFB6F5F, memo: BCAST_MEMO, key: 'memo_bcast' },
+  support: { col: 'support_thread', name: SUPPORT_TOPIC, color: 0x6FB9F0, memo: SUPPORT_MEMO, key: 'memo_support' },
+});
+
+// Номер ветки, если она жива (заодно возвращаем ей название), или null — её удалили в группе
+async function workTopic(C, chatId, kind, thread) {
+  if (!thread) return null;
+  const e = await tg(C, 'editForumTopic', { chat_id: chatId, message_thread_id: thread, name: workTopics(C)[kind].name }, 0);
+  return !e.ok && TOPIC_GONE.test(e.description || '') ? null : thread;
+}
+
+// Создаём рабочую ветку с закреплённой памяткой. Возвращает { thread } или { why } — что ответил Telegram
+async function makeWorkTopic(C, chatId, kind) {
+  const w = workTopics(C)[kind];
+  const t = await tg(C, 'createForumTopic', { chat_id: chatId, name: w.name, icon_color: w.color });
+  if (!t.ok) return { why: t.description };
+  const thread = t.result.message_thread_id;
+  await run(C, `UPDATE groups SET ${w.col} = ? WHERE chat_id = ?`, thread, chatId);
+  await postMemo(C, chatId, kind, thread);
+  return { thread };
+}
+
+async function postMemo(C, chatId, kind, thread) {
+  const w = workTopics(C)[kind];
+  const h = await tg(C, 'sendMessage', { chat_id: chatId, message_thread_id: thread, parse_mode: 'HTML', text: w.memo });
+  if (!h.ok) return false;
+  await tg(C, 'pinChatMessage', { chat_id: chatId, message_id: h.result.message_id, disable_notification: true });
+  await setMeta(C, `${w.key}:${chatId}`, h.result.message_id);
+  return true;
+}
+
+// Памятка: обновляем её текст, а если её удалили — присылаем новую и закрепляем. false — не вышло, попробовать позже
+async function syncMemo(C, chatId, kind, thread) {
+  const w = workTopics(C)[kind];
+  // Номер памятки бот запоминает, когда её отправляет. У веток, созданных раньше, памятка — первое сообщение
+  // после создания ветки (getChat закреплённые в темах не показывает).
+  const id = Number(await getMeta(C, `${w.key}:${chatId}`)) || thread + 1;
+  const r = await tg(C, 'editMessageText', { chat_id: chatId, message_id: id, parse_mode: 'HTML', text: w.memo });
+  if (r.ok || /not modified/i.test(r.description || '')) return true;
+  return MSG_GONE.test(r.description || '') ? postMemo(C, chatId, kind, thread) : false;
+}
+
+// Поменялся текст памяток — обновляем их и название ветки «📋 Брони» во всех группах (раз, по расписанию)
 async function refreshHelp(C) {
-  const text = helpText(C);
+  const work = workTopics(C);
+  const text = Object.values(work).map((w) => w.memo).join('\n');
   const hash = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(text)))).slice(0, 16);
   if (await getMeta(C, 'help_hash') === hash) return;
   for (const g of await all(C, 'SELECT * FROM groups')) {
-    await tg(C, 'editForumTopic', { chat_id: g.chat_id, message_thread_id: g.orders_thread, name: ORDERS_TOPIC }, 0);
-    // Номер памятки бот запоминает при подключении группы. В группах, подключённых раньше, памятка —
-    // первое сообщение после создания темы «Брони» (getChat закреплённые в темах не показывает).
-    let id = Number(await getMeta(C, `help:${g.chat_id}`)) || g.orders_thread + 1;
-    const r = await tg(C, 'editMessageText', { chat_id: g.chat_id, message_id: id, parse_mode: 'HTML', text });
-    if (!r.ok && !/not modified/i.test(r.description || '')) {
-      if (!/not found|MESSAGE_ID_INVALID|can't be edited/i.test(r.description || '')) return; // попробуем через минуту
-      id = 0; // памятку удалили — пришлём новую
+    await workTopic(C, g.chat_id, 'orders', g.orders_thread);
+    for (const kind of Object.keys(work)) {
+      if (g[work[kind].col] && !(await syncMemo(C, g.chat_id, kind, g[work[kind].col]))) return; // попробуем через минуту
     }
-    if (!id) {
-      const sent = await tg(C, 'sendMessage', { chat_id: g.chat_id, message_thread_id: g.orders_thread, parse_mode: 'HTML', text });
-      if (!sent.ok) return;
-      id = sent.result.message_id;
-      await tg(C, 'pinChatMessage', { chat_id: g.chat_id, message_id: id, disable_notification: true });
-    }
-    await setMeta(C, `help:${g.chat_id}`, id);
   }
   await setMeta(C, 'help_hash', hash);
+}
+
+/* ── Вернуть удалённое из группы ── */
+// Из группы удалили сообщения бота (в Telegram легко нажать «Удалить все сообщения от HORN HUB») — пустые ветки Telegram
+// прячет из списка. Владелец ещё раз отправляет /bind <район>: ветки и памятки возвращаются сразу, а карточки броней
+// (в «📋 Брони» и в темах покупателей) — отсюда, по REPAIR_CHUNK броней в минуту. Кто что писал, вернуть нельзя:
+// текстов переписки бот не хранит. В meta repair = {"<район>": id последней проверенной брони}.
+const REPAIR_CHUNK = 2; // у бесплатного Cloudflare не больше 50 запросов за запуск (см. CALLS_LIMIT)
+const REPAIR_LAST = 30; // последние брони района; открытые проверяем все
+
+async function queueRepair(C, district) {
+  let job = {};
+  try { job = JSON.parse(await getMeta(C, 'repair')) || {}; } catch (e) { /* заданий не было */ }
+  await setMeta(C, 'repair', JSON.stringify({ ...job, [district]: 0 }));
+}
+
+async function repairCards(C) {
+  if (C.calls > 20) return; // этот запуск уже занят очередью сообщений — продолжим через минуту
+  const raw = await getMeta(C, 'repair');
+  let job = null;
+  try { job = JSON.parse(raw); } catch (e) { /* нет задания */ }
+  const district = job && Object.keys(job)[0];
+  if (!district) return;
+  const group = await getGroup(C, district);
+  if (group && await one(C, 'SELECT 1 AS x FROM outbox WHERE chat_id = ? LIMIT 1', group.chat_id)) return; // сначала очередь
+  const rows = group ? await all(C, `SELECT * FROM orders WHERE district = ? AND id > ? AND (status IN ('new', 'taken')
+    OR id IN (SELECT id FROM orders WHERE district = ? ORDER BY id DESC LIMIT ?)) ORDER BY id LIMIT ?`,
+  district, Number(job[district]) || 0, district, REPAIR_LAST, REPAIR_CHUNK) : [];
+  const next = { ...job };
+  if (rows.length < REPAIR_CHUNK) delete next[district]; else next[district] = rows[rows.length - 1].id;
+  const claim = await run(C, "UPDATE meta SET v = ? WHERE k = 'repair' AND v = ?", JSON.stringify(next), raw);
+  if (!claim.meta || !claim.meta.changes) return; // этим уже занят другой запуск
+  for (const o of rows) await repairOrder(C, o, group);
+}
+
+// Карточки одной брони: какие целы — обновляем, каких нет — присылаем заново
+async function repairOrder(C, o, group) {
+  const user = await getUser(C, o.user_id);
+  if (!user) return;
+  const lost = async (id, thread) => {
+    const r = await tg(C, 'editMessageText', { chat_id: group.chat_id, message_id: id, parse_mode: 'HTML',
+      text: orderCard(C, o, user), reply_markup: orderButtons(o, group, thread) });
+    return !r.ok && MSG_GONE.test(r.description || '');
+  };
+  const t = await one(C, 'SELECT thread_id FROM topics WHERE user_id = ? AND district = ?', user.id, o.district);
+  let thread = t ? t.thread_id : null;
+  if (thread && !(await topicExists(C, group.chat_id, thread))) { // тему покупателя удалили целиком — её не возвращаем
+    await forgetTopic(C, user.id, o.district, thread);
+    thread = null;
+  }
+  if (!thread) o.topic_msg = null;
+  if (o.topic_msg && await lost(o.topic_msg, null)) {
+    const first = await one(C, 'SELECT MIN(id) AS id FROM orders WHERE user_id = ? AND district = ? AND topic_msg IS NOT NULL', user.id, o.district);
+    if (first.id === o.id) { // над первой карточкой — кто этот покупатель
+      await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: thread, parse_mode: 'HTML', text: await userCard(C, user) });
+    }
+    await cardToTopic(C, o, group, user, thread);
+  }
+  const link = o.topic_msg ? thread : null;
+  if (!o.card_msg || await lost(o.card_msg, link)) await cardToOrders(C, o, group, user, link);
 }
 
 async function banFromTopic(C, m, group, ban) {
@@ -1152,8 +1259,7 @@ async function apiOrder(C, body) {
     VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?) RETURNING *`, user.id, o.district, JSON.stringify(o.items), o.total, o.saved, o.comment, C.now, C.now);
   // Бронь приходит только карточкой в «📋 Брони» с кнопкой «🙋 Беру». Тему покупателя она не трогает
   // (не создаёт, не переименовывает, карточку туда не кладёт) — всё это делает «🙋 Беру».
-  const sent = await groupSend(C, group.chat_id, 'sendMessage', { chat_id: group.chat_id, message_thread_id: group.orders_thread, parse_mode: 'HTML',
-    text: orderCard(C, ins, user), reply_markup: orderButtons(ins, group, null) }, 'card', `${ins.id}:card_msg`);
+  const sent = await cardToOrders(C, ins, group, user, null);
   if (!sent.ok) { // группа недоступна — бронь не сохраняем, магазин отправит её старым способом
     console.log(`бронь не доставлена в группу: ${sent.description}`);
     await run(C, 'DELETE FROM orders WHERE id = ?', ins.id);
@@ -1651,23 +1757,13 @@ async function bcastUndo(C, q, id, answer) {
   await runBcasts(C);
 }
 
-async function makeBcastTopic(C, chatId) {
-  const t = await tg(C, 'createForumTopic', { chat_id: chatId, name: BCAST_TOPIC, icon_color: 0xFB6F5F });
-  if (!t.ok) return null;
-  const thread = t.result.message_thread_id;
-  await run(C, 'UPDATE groups SET bcast_thread = ? WHERE chat_id = ?', thread, chatId);
-  const h = await tg(C, 'sendMessage', { chat_id: chatId, message_thread_id: thread, parse_mode: 'HTML', text: BCAST_MEMO });
-  if (h.ok) await tg(C, 'pinChatMessage', { chat_id: chatId, message_id: h.result.message_id, disable_notification: true });
-  return thread;
-}
-
 // Раз в минуту: ветка рассылки в группах, подключённых раньше; старые записи для удаления; следующая порция рассылки
 async function bcastCron(C) {
   for (const g of await all(C, 'SELECT chat_id FROM groups WHERE bcast_thread IS NULL')) {
     const key = `bcast_try:${g.chat_id}`;
     if (C.now - (Number(await getMeta(C, key)) || 0) < 30 * 60e3) continue; // не вышло недавно — пробуем раз в полчаса
     await setMeta(C, key, C.now);
-    await makeBcastTopic(C, g.chat_id);
+    await makeWorkTopic(C, g.chat_id, 'bcast');
   }
   await run(C, 'DELETE FROM bcast_msgs WHERE bcast_id IN (SELECT id FROM bcasts WHERE created_at < ?)', C.now - 48 * 3600e3);
   await runBcasts(C);
@@ -1696,23 +1792,13 @@ const SUPPORT_MEMO = [
   '• Сюда же бот пишет, если кого-то не пустило в магазин или бота (язык Telegram не из разрешённых или блокировка в таблице). «✅ Пустить» откроет человеку магазин и бота с любым языком — нажать может только владелец.',
 ].join('\n');
 
-async function makeSupportTopic(C, chatId) {
-  const t = await tg(C, 'createForumTopic', { chat_id: chatId, name: SUPPORT_TOPIC, icon_color: 0x6FB9F0 });
-  if (!t.ok) return null;
-  const thread = t.result.message_thread_id;
-  await run(C, 'UPDATE groups SET support_thread = ? WHERE chat_id = ?', thread, chatId);
-  const h = await tg(C, 'sendMessage', { chat_id: chatId, message_thread_id: thread, parse_mode: 'HTML', text: SUPPORT_MEMO });
-  if (h.ok) await tg(C, 'pinChatMessage', { chat_id: chatId, message_id: h.result.message_id, disable_notification: true });
-  return thread;
-}
-
 // Раз в минуту: ветка поддержки в группах, подключённых раньше; старые записи ветки
 async function supportCron(C) {
   for (const g of await all(C, 'SELECT chat_id FROM groups WHERE support_thread IS NULL')) {
     const key = `support_try:${g.chat_id}`;
     if (C.now - (Number(await getMeta(C, key)) || 0) < 30 * 60e3) continue; // не вышло недавно — пробуем раз в полчаса
     await setMeta(C, key, C.now);
-    await makeSupportTopic(C, g.chat_id);
+    await makeWorkTopic(C, g.chat_id, 'support');
   }
   await run(C, 'DELETE FROM support WHERE at < ?', C.now - SUPPORT_KEEP_D * 86400e3);
 }
@@ -1769,7 +1855,7 @@ async function relaySupport(C, user, m) {
     r = await send(group.support_thread);
   } else if (!r.ok && TOPIC_GONE.test(r.description || '')) { // ветку удалили руками — создаём заново
     await run(C, 'UPDATE groups SET support_thread = NULL WHERE chat_id = ?', group.chat_id);
-    const thread = await makeSupportTopic(C, group.chat_id);
+    const { thread } = await makeWorkTopic(C, group.chat_id, 'support');
     if (thread) r = await send(thread);
   }
   return r.ok;
